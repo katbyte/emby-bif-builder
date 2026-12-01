@@ -7,6 +7,8 @@ import (
 )
 
 // Value is any value that can be stored in a database table.
+// A Value is bound to its [Conn] and, unless copied with [Value.Dup],
+// must not be retained beyond the callback or [Stmt.Step] that produced it.
 //
 // https://sqlite.org/c3ref/value.html
 type Value struct {
@@ -29,6 +31,10 @@ func (v Value) Dup() *Value {
 //
 // https://sqlite.org/c3ref/value_dup.html
 func (v *Value) Close() error {
+	if v == nil || v.handle == 0 {
+		return nil
+	}
+
 	v.c.wrp.Xsqlite3_value_free(int32(v.handle))
 	v.handle = 0
 	return nil

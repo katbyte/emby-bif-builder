@@ -3,21 +3,21 @@ module github.com/katbyte/emby-bif-builder
 go 1.27.0
 
 require (
-	github.com/gookit/color v1.6.1
-	github.com/katbyte/go-kt v0.9.0
-	github.com/ncruces/go-sqlite3 v0.35.6
+	github.com/gookit/color v1.6.3
+	github.com/katbyte/go-kt v0.9.1
+	github.com/ncruces/go-sqlite3 v0.38.0
 	github.com/spf13/cobra v1.10.2
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
-	golang.org/x/sys v0.49.0
-	golang.org/x/text v0.43.0
+	golang.org/x/sys v0.50.0
+	golang.org/x/text v0.44.0
 )
 
 require (
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/ncruces/go-sqlite3-wasm/v6 v6.3.35304 // indirect
+	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 	github.com/sagikazarmark/locafero v0.11.0 // indirect
