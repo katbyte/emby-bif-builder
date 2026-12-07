@@ -89,9 +89,14 @@ func runScan(cmd *cobra.Command, f *FlagData, pictures bool) error {
 	}
 	defer s.close()
 
-	inv, err := f.take(ctx, s, cmd.ErrOrStderr())
+	out := cmd.ErrOrStderr()
+	inv, err := f.take(ctx, s, out)
 	if err != nil {
 		return err
+	}
+
+	if err := s.checkSheets(ctx, f, inv, out); err != nil {
+		return fmt.Errorf("stopped: %w", err)
 	}
 
 	var (
@@ -104,13 +109,17 @@ func runScan(cmd *cobra.Command, f *FlagData, pictures bool) error {
 			ids = append(ids, v.ID)
 		}
 	}
+
+	say(out, paint(quiet, "reading how long Emby has each of the "), paint(mark, number(len(ids))), paint(quiet, either(len(ids), " video", " videos")+" with a BIF as"))
+	started := time.Now()
 	found := findings{fixes: map[string]int{}}
 	if found.lengths, err = s.emby.Lengths(ctx, ids); err != nil {
 		return err
 	}
+	say(out, paint(quiet, "Emby has a length for "), paint(mark, number(len(found.lengths))), paint(quiet, " of them, in "+verify.Length(time.Since(started))))
 
 	if pictures {
-		if err := readPictures(ctx, videos, f.Workers, cmd.ErrOrStderr()); err != nil {
+		if err := readPictures(ctx, videos, f.Workers, out); err != nil {
 			return fmt.Errorf("stopped: %w", err)
 		}
 	}

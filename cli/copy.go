@@ -81,6 +81,10 @@ func runCopy(cmd *cobra.Command, f *FlagData, upgrade, dry bool, limit int) erro
 		return err
 	}
 
+	if err := s.checkSheets(ctx, f, inv, cmd.ErrOrStderr()); err != nil {
+		return fmt.Errorf("stopped: %w", err)
+	}
+
 	var steps []plan.Step
 	for _, v := range inv.Videos {
 		if f.inScope(v) && v.Jellyfin != nil {
@@ -109,9 +113,10 @@ func (s *sources) cutFrom(step plan.Step) string {
 	return fmt.Sprintf("Jellyfin's %s on %s %s", plural(step.From.Count, "thumbnail", "thumbnails"), plural(step.From.Sheets(), "sheet", "sheets"), paint(quiet, "in "+step.From.Folder(s.trickplay)))
 }
 
-// cut makes a step's BIF from Jellyfin's thumbnails, with a note in its first picture saying which set it was cut from and when that was made.
+// cut makes a step's BIF from Jellyfin's thumbnails, with a note in its first picture saying which set it was cut from and when that was made. When is
+// looked at again here, not taken from the check at the start, as Jellyfin may have written the sheets again since.
 func (s *sources) cut(ctx context.Context, step plan.Step) (data []byte, target string, err error) {
-	changed, err := s.changed(step.From)
+	changed, err := trickplay.Changed(s.trickplay, step.From)
 	if err != nil {
 		return nil, "", fmt.Errorf("looking at the thumbnails: %w", err)
 	}

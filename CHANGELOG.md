@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`scan` and `copy` no longer go quiet before the counts or the first BIF**: checking whether Jellyfin has made again the thumbnails of each video ebb cut a BIF from is a step of its own that says as it starts and ends and how far it has got, and when the share has not answered about one folder for a while, names the video and the folder. Over a share this check took many minutes with nothing said, and looked like the run had stopped.
+- **That check is done once, a few folders at a time**, so one the share is slow to answer about no longer holds up the rest.
+- **`scan` says as it reads how long Emby has each video as**, and how long that took.
+
 ## 0.1.1 (2026-10-20)
 
 - **A BIF is named for what it holds**: `copy` and `build` name each `<video>-<width>-<seconds>.bif`, `-640-10.bif` for most, where they named it `-320-10.bif` whatever was inside. `--name emby` names them as before.

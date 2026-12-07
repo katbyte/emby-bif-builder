@@ -353,12 +353,30 @@ func TestRemakeWhenJellyfinMadeItsThumbnailsAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, _, err := run(t, "copy")
+	out, said, err := run(t, "copy")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "made 0, upgraded 0, remade 1, failed 0") || !strings.Contains(out, "] remade    Show - 01x01 - Fresh-64-10.bif: ") {
 		t.Errorf("the BIF was not cut again:\n%s", out)
+	}
+	// the look at Jellyfin's folders is said as it starts and ends, as over a share it can take minutes
+	for _, want := range []string{"checking whether Jellyfin has made again the thumbnails of 2 videos ebb cut BIFs from\n", "checked 2 thumbnail folders, in "} {
+		if !strings.Contains(said, want) {
+			t.Errorf("the run did not say %q:\n%s", want, said)
+		}
+	}
+}
+
+// TestCheckingTheThumbnailsSaysWhatIsSlow says how far the look at Jellyfin's folders has got, and which one the share has not answered about.
+func TestCheckingTheThumbnailsSaysWhatIsSlow(t *testing.T) {
+	alone(t)
+
+	if got, want := color.ClearTag(checked(5000, 20163)), "checked 5,000 of 20,163 thumbnail folders, 24%"; got != want {
+		t.Errorf("checked is %q, want %q", got, want)
+	}
+	if got, want := color.ClearTag(slow(45*time.Second, "/v/Show - 01x01 - Fresh.mkv", "/t/ab/ab12/64 - 10x10")), "; the share has not answered for 45s about the thumbnails of Show - 01x01 - Fresh.mkv in /t/ab/ab12/64 - 10x10"; got != want {
+		t.Errorf("slow is %q, want %q", got, want)
 	}
 }
 

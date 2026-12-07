@@ -34,6 +34,8 @@ type sources struct {
 	jellyfin  *jellyfin.DB
 	trickplay string
 	paths     paths.Map
+	// looked is when Jellyfin last wrote each set of thumbnails checkSheets looked at, by its folder.
+	looked map[string]sheetsTime
 }
 
 // open opens what the settings name. Emby's database is always needed; Jellyfin's, and its trickplay folder, only when jellyfin says so, and are
@@ -67,8 +69,12 @@ func (f *FlagData) open(ctx context.Context, jellyfinNeeded bool) (*sources, err
 	return s, nil
 }
 
-// changed is when Jellyfin last wrote the sheets of a set of thumbnails.
+// changed is when Jellyfin last wrote the sheets of a set of thumbnails: what checkSheets found, or a look now at a set it did not look at.
 func (s *sources) changed(i trickplay.Info) (time.Time, error) {
+	if st, ok := s.looked[i.Folder(s.trickplay)]; ok {
+		return st.at, st.err
+	}
+
 	return trickplay.Changed(s.trickplay, i)
 }
 
@@ -80,13 +86,19 @@ func (s *sources) close() {
 	}
 }
 
+// say writes a line saying how a run is getting on, unless told to be quiet.
+func say(out io.Writer, parts ...string) {
+	if cout.Level >= cout.VerbosityNormal {
+		color.Fprintln(out, strings.Join(parts, ""))
+	}
+}
+
 // take reads what every video has, saying as each step starts and ends, and every few seconds while it reads the folders, unless told to be quiet.
 func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*inventory.Inventory, error) {
 	var (
 		step          inventory.Step
 		started, last time.Time
 	)
-	say := func(parts ...string) { color.Fprintln(out, strings.Join(parts, "")) }
 	report := func(e inventory.Event) {
 		if cout.Level < cout.VerbosityNormal {
 			return
@@ -98,21 +110,21 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 
 		switch {
 		case e.Step == inventory.EmbyVideos && !e.Ended:
-			say(paint(quiet, "reading Emby's videos"))
+			say(out, paint(quiet, "reading Emby's videos"))
 		case e.Step == inventory.EmbyVideos:
-			say(paint(quiet, "Emby has "), paint(mark, number(e.Done)), paint(quiet, " videos in these libraries"), took)
+			say(out, paint(quiet, "Emby has "), paint(mark, number(e.Done)), paint(quiet, " videos in these libraries"), took)
 		case e.Step == inventory.JellyfinThumbnails && !e.Ended:
-			say(paint(quiet, "reading Jellyfin's thumbnails"))
+			say(out, paint(quiet, "reading Jellyfin's thumbnails"))
 		case e.Step == inventory.JellyfinThumbnails:
-			say(paint(quiet, "Jellyfin has thumbnails of "), paint(mark, number(e.Done)), paint(quiet, " videos"), took)
+			say(out, paint(quiet, "Jellyfin has thumbnails of "), paint(mark, number(e.Done)), paint(quiet, " videos"), took)
 		case e.Ended:
-			say(paint(quiet, "read "), paint(mark, number(e.Total)), paint(quiet, " folders"), took)
+			say(out, paint(quiet, "read "), paint(mark, number(e.Total)), paint(quiet, " folders"), took)
 		case e.Done == 0:
-			say(paint(quiet, "reading the "), paint(mark, number(e.Total)), paint(quiet, " folders the videos are in"))
+			say(out, paint(quiet, "reading the "), paint(mark, number(e.Total)), paint(quiet, " folders the videos are in"))
 		case time.Since(last) >= 5*time.Second:
 			last = time.Now()
 			far := progress(e.Done, e.Total)
-			say(paint(quiet, "read "), paint(far, number(e.Done)), paint(quiet, " of "), paint(mark, number(e.Total)), paint(quiet, " folders, "), paint(far, fmt.Sprintf("%d%%", e.Done*100/e.Total)))
+			say(out, paint(quiet, "read "), paint(far, number(e.Done)), paint(quiet, " of "), paint(mark, number(e.Total)), paint(quiet, " folders, "), paint(far, fmt.Sprintf("%d%%", e.Done*100/e.Total)))
 		}
 	}
 
@@ -398,9 +410,14 @@ func number(n int) string {
 
 // plural is n and the word for one of them or for many.
 func plural(n int, one, many string) string {
+	return number(n) + " " + either(n, one, many)
+}
+
+// either is the word for one of a thing or for many, as n calls for, for a line that paints the number apart from it.
+func either(n int, one, many string) string {
 	if n == 1 {
-		return "1 " + one
+		return one
 	}
 
-	return number(n) + " " + many
+	return many
 }
