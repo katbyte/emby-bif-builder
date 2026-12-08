@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"math"
@@ -28,6 +29,8 @@ const (
 	maxFrames = 1_209_600
 	// firstPeek is how much of the first picture is read for its size: far more than a JPEG's header takes.
 	firstPeek = 64 << 10
+	// quickPeek is how much of it is read first, which holds the size of nearly every picture: over a share the less asked for the quicker.
+	quickPeek = 4 << 10
 )
 
 // notePrefix starts the comment ebb puts in the first picture of each BIF it makes, so it can tell its own BIFs from Emby's.
@@ -157,11 +160,22 @@ func Read(r io.ReaderAt, size int64) (Info, error) {
 		info.Interval = time.Duration(binary.LittleEndian.Uint32(index[entrySize:])-binary.LittleEndian.Uint32(index[0:])) * unit
 	}
 
-	pic := make([]byte, min(int64(firstPeek), int64(binary.LittleEndian.Uint32(index[entrySize+4:]))-first))
-	if _, err := r.ReadAt(pic, first); err != nil && !errors.Is(err, io.EOF) {
-		return Info{}, err
+	var (
+		pic  []byte
+		cfg  image.Config
+		err  error
+		room = min(int64(firstPeek), int64(binary.LittleEndian.Uint32(index[entrySize+4:]))-first)
+	)
+	for _, n := range []int64{min(quickPeek, room), room} {
+		pic = make([]byte, n)
+		if _, err = r.ReadAt(pic, first); err != nil && !errors.Is(err, io.EOF) {
+			return Info{}, err
+		}
+
+		if cfg, err = jpeg.DecodeConfig(bytes.NewReader(pic)); err == nil {
+			break
+		}
 	}
-	cfg, err := jpeg.DecodeConfig(bytes.NewReader(pic))
 	if err != nil {
 		return Info{}, fmt.Errorf("broken: its first picture cannot be read: %w", err)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -115,9 +116,9 @@ type Options struct {
 	Paths paths.Map
 	// Libraries is the names of the only libraries to look at, all of them when empty.
 	Libraries []string
-	// Workers is how many folders are read at once.
+	// Workers is how many folders, and then how many BIFs, are read at once.
 	Workers int
-	// Progress is told how far each step has got, as it starts, as each folder is read, and as it ends.
+	// Progress is told how far each step has got, as it starts, as each folder or BIF is read, and as it ends.
 	Progress func(Event)
 }
 
@@ -131,6 +132,8 @@ const (
 	JellyfinThumbnails
 	// Folders is reading each folder the videos are in.
 	Folders
+	// BIFs is reading the start of each BIF found beside them.
+	BIFs
 )
 
 // Event is how far a step has got: Done of Total, Total 0 while it is not known. Ended is the step's last, when Done is how many it found.
@@ -257,8 +260,9 @@ func keep(libs []emby.Library, names []string) ([]emby.Library, error) {
 	return kept, nil
 }
 
-// look reads every folder the videos are in, once each, for whether each video is there and what BIFs are beside it, and returns the strays in
-// them.
+// look reads every folder the videos are in, once each, for whether each video is there and what BIFs are beside it, then the start of each of
+// those BIFs, and returns the strays in the folders. The BIFs are read as a step of their own so that a folder holding thousands is shared out
+// like the rest.
 func look(ctx context.Context, videos []*Video, o Options) ([]Stray, error) {
 	byFolder := ByFolder(videos)
 	folders := slices.Sorted(maps.Keys(byFolder))
@@ -267,6 +271,7 @@ func look(ctx context.Context, videos []*Video, o Options) ([]Stray, error) {
 		done   atomic.Int64
 		mu     sync.Mutex
 		strays []Stray
+		found  = make([][]beside, len(folders))
 	)
 	tell := func(e Event) {
 		if o.Progress != nil {
@@ -276,19 +281,68 @@ func look(ctx context.Context, videos []*Video, o Options) ([]Stray, error) {
 
 	tell(Event{Step: Folders, Total: len(folders), Ended: len(folders) == 0})
 	err := parallel.Each(ctx, len(folders), max(o.Workers, 1), func(ctx context.Context, i int) error {
-		found := Folder(ctx, folders[i], byFolder[folders[i]])
+		bifs, left := listFolder(ctx, folders[i], byFolder[folders[i]], os.Open)
+		found[i] = bifs
 
 		n := int(done.Add(1))
 		mu.Lock()
-		strays = append(strays, found...)
+		strays = append(strays, left...)
 		tell(Event{Step: Folders, Done: n, Total: len(folders), Ended: n == len(folders)})
 		mu.Unlock()
 
 		return ctx.Err()
 	})
 	slices.SortFunc(strays, func(a, b Stray) int { return strings.Compare(a.Path, b.Path) })
+	if err != nil {
+		return strays, err
+	}
+
+	var bifs []*beside
+	for i := range found {
+		for j := range found[i] {
+			bifs = append(bifs, &found[i][j])
+		}
+	}
+
+	done.Store(0)
+	tell(Event{Step: BIFs, Total: len(bifs), Ended: len(bifs) == 0})
+	err = parallel.Each(ctx, len(bifs), max(o.Workers, 1), func(ctx context.Context, i int) error {
+		bifs[i].read()
+
+		n := int(done.Add(1))
+		mu.Lock()
+		tell(Event{Step: BIFs, Done: n, Total: len(bifs), Ended: n == len(bifs)})
+		mu.Unlock()
+
+		return ctx.Err()
+	})
+
+	// each video is given its BIFs in the order its folder lists them, whichever was read first
+	for _, b := range bifs {
+		b.give()
+	}
 
 	return strays, err
+}
+
+// beside is a BIF found beside the videos it could be of, before it is read.
+type beside struct {
+	bif    BIF
+	owners []*Video
+}
+
+// read fills in what the BIF holds, unless it is already known that it cannot be opened.
+func (b *beside) read() {
+	if b.bif.Err == nil {
+		Read(&b.bif)
+	}
+}
+
+// give adds the BIF to each video it is of.
+func (b *beside) give() {
+	for _, v := range b.owners {
+		v.BIFs = append(v.BIFs, b.bif)
+	}
 }
 
 // ByFolder is the videos grouped by the folder each is found in.
@@ -312,13 +366,24 @@ func Folder(ctx context.Context, dir string, videos []*Video) []Stray {
 
 // readFolder is Folder, opening a video to see whether it can be with open.
 func readFolder(ctx context.Context, dir string, videos []*Video, open func(string) (*os.File, error)) []Stray {
+	bifs, left := listFolder(ctx, dir, videos, open)
+	for i := range bifs {
+		bifs[i].read()
+		bifs[i].give()
+	}
+
+	return left
+}
+
+// listFolder lists one folder for whether each of these videos in it is there, and returns the BIFs beside them, not yet read, and the strays.
+func listFolder(ctx context.Context, dir string, videos []*Video, open func(string) (*os.File, error)) ([]beside, []Stray) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		for _, v := range videos {
 			v.Err = err
 		}
 
-		return nil
+		return nil, nil
 	}
 
 	// names are compared in one form: a share can give back an accented letter as the letter and its accent apart, where Emby has it as one
@@ -338,9 +403,10 @@ func readFolder(ctx context.Context, dir string, videos []*Video, open func(stri
 		v.Unreachable = v.Found && unreachable(v.Local, open)
 	}
 
+	var bifs []beside
 	for _, e := range entries {
 		if ctx.Err() != nil {
-			return nil
+			return nil, nil
 		}
 
 		stem, ok := strings.CutSuffix(norm.NFC.String(e.Name()), ".bif")
@@ -362,15 +428,11 @@ func readFolder(ctx context.Context, dir string, videos []*Video, open func(stri
 
 		if slices.ContainsFunc(owners, func(v *Video) bool { return v.Unreachable }) {
 			b.Err = ErrUnreachable
-		} else {
-			Read(&b)
 		}
-		for _, v := range owners {
-			v.BIFs = append(v.BIFs, b)
-		}
+		bifs = append(bifs, beside{bif: b, owners: owners})
 	}
 
-	return strays(dir, entries, videos)
+	return bifs, strays(dir, entries, videos)
 }
 
 // unreachable says whether a video its folder lists cannot be opened from here. Only a name with its accents kept apart is tried, as trying is a
@@ -440,7 +502,12 @@ func strays(dir string, entries []os.DirEntry, videos []*Video) []Stray {
 	return found
 }
 
-// Read fills in the BIF's size, time and what it holds, or why it could not be read.
+// startSize is how much of a BIF is read in one go to learn what it holds: the index and the top of the first picture of a video up to three
+// hours long fit in it.
+const startSize = 16 << 10
+
+// Read fills in the BIF's size, time and what it holds, or why it could not be read. Its start is asked for once and past what the machine keeps
+// of files, as over a share each ask is a wait, and a Mac left to itself fetches far more of the file than was asked for.
 func Read(b *BIF) {
 	f, err := os.Open(b.Path)
 	if err != nil {
@@ -457,7 +524,30 @@ func Read(b *BIF) {
 		return
 	}
 	b.Bytes, b.Changed = fi.Size(), fi.ModTime()
-	b.Info, b.Err = bif.Read(f, fi.Size())
+
+	uncached(f)
+	head := make([]byte, min(startSize, fi.Size()))
+	n, err := f.ReadAt(head, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		b.Err = err
+
+		return
+	}
+	b.Info, b.Err = bif.Read(start{head: head[:n], rest: f}, fi.Size())
+}
+
+// start is a file whose first part is already read: what lies wholly in that part is answered from it, and the rest is read from the file.
+type start struct {
+	head []byte
+	rest io.ReaderAt
+}
+
+func (s start) ReadAt(p []byte, off int64) (int, error) {
+	if end := off + int64(len(p)); off >= 0 && end <= int64(len(s.head)) {
+		return copy(p, s.head[off:end]), nil
+	}
+
+	return s.rest.ReadAt(p, off)
 }
 
 // ReadPictures reads every picture of the BIF, where Read reads only its start, and marks it as not readable when one of them cannot be shown.

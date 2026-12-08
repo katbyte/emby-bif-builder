@@ -19,9 +19,10 @@ import (
 	"github.com/spf13/viper"
 )
 
-// The defaults. Eight folders are read at once, which a share answers as fast as it answers one, and BIFs are cut eight at a time, as each takes a
-// processor. Videos are built from one at a time, since decoding is what a machine has least of.
+// The defaults. Thirty-two folders or BIFs are read at once, past which a share answers no faster, and BIFs are cut eight at a time, as each takes
+// a processor. Videos are built from one at a time, since decoding is what a machine has least of.
 const (
+	defaultReadWorkers  = 32
 	defaultWorkers      = 8
 	defaultBuildWorkers = 1
 	defaultSize         = 640
@@ -39,6 +40,7 @@ type FlagData struct {
 	Extras       bool   `mapstructure:"extras"`
 	Name         string `mapstructure:"name"`
 	Record       string `mapstructure:"record"`
+	ReadWorkers  int    `mapstructure:"read-workers"`
 	Workers      int    `mapstructure:"workers"`
 	BuildWorkers int    `mapstructure:"build-workers"`
 	Size         int    `mapstructure:"size"`
@@ -58,6 +60,7 @@ var envNames = map[string]string{
 	"extras":            "EMBY_BIF_BUILDER_EXTRAS",
 	"name":              "EMBY_BIF_BUILDER_NAME",
 	"record":            "EMBY_BIF_BUILDER_RECORD",
+	"read-workers":      "EMBY_BIF_BUILDER_READ_WORKERS",
 	"workers":           "EMBY_BIF_BUILDER_WORKERS",
 	"build-workers":     "EMBY_BIF_BUILDER_BUILD_WORKERS",
 	"size":              "EMBY_BIF_BUILDER_SIZE",
@@ -80,7 +83,8 @@ func configureFlags(root *cobra.Command) error {
 	pflags.Bool("extras", false, "give trailers, theme videos and the other extras BIFs too, not just films and episodes")
 	pflags.String("name", defaultName, "what to call the BIFs written: size (<video>-640-10.bif, the width inside and the seconds apart), emby (<video>-320-10.bif, whatever the width inside) or bare (<video>.bif)")
 	pflags.String("record", defaultRecord, "the file every BIF written, replaced or removed is added to, a line each; empty keeps no record")
-	pflags.Int("workers", defaultWorkers, "how many folders to read, and BIFs to cut from Jellyfin's thumbnails, at once")
+	pflags.Int("read-workers", defaultReadWorkers, "how many folders and BIFs to read at once")
+	pflags.Int("workers", defaultWorkers, "how many BIFs to cut from Jellyfin's thumbnails at once")
 	pflags.Int("build-workers", defaultBuildWorkers, "how many videos to build BIFs from at once")
 	pflags.Int("size", defaultSize, "how wide to build BIFs from the video, unless the video is narrower")
 	pflags.String("ffmpeg", defaultFFmpeg, "the ffmpeg to build BIFs from the video with")
@@ -219,6 +223,8 @@ func (f *FlagData) naming() (plan.Naming, error) {
 // does not know.
 func (f *FlagData) check() error {
 	switch {
+	case f.ReadWorkers < 1:
+		return fmt.Errorf("--read-workers (%s) is %d: it takes at least one", envNames["read-workers"], f.ReadWorkers)
 	case f.Workers < 1:
 		return fmt.Errorf("--workers (%s) is %d: it takes at least one", envNames["workers"], f.Workers)
 	case f.BuildWorkers < 1:

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/jpeg"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +95,28 @@ func TestWhatIsWrittenReadsBack(t *testing.T) {
 	// the note does not stop the picture being shown
 	if _, err := jpeg.Decode(bytes.NewReader(first)); err != nil {
 		t.Errorf("the picture with a note cannot be read: %v", err)
+	}
+}
+
+// A first picture that says how big it is only after a lot else, as one from a camera does, is still read.
+func TestAPictureWithALongStart(t *testing.T) {
+	t.Parallel()
+
+	pic := picture(t, 64, 36, 50)
+	// 0x1772 is the 6,000 bytes and the two that say so
+	long := slices.Concat(pic[:2], []byte{0xff, 0xe1, 0x17, 0x72}, make([]byte, 6000), pic[2:])
+
+	var b bytes.Buffer
+	if err := bif.Write(&b, 10*time.Second, [][]byte{long, pic}); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := bif.Read(bytes.NewReader(b.Bytes()), int64(b.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Width != 64 || info.Height != 36 {
+		t.Errorf("read a picture %dx%d, want 64x36", info.Width, info.Height)
 	}
 }
 

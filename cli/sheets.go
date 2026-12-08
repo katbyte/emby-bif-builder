@@ -87,7 +87,7 @@ func (s *sources) checkSheets(ctx context.Context, f *FlagData, inv *inventory.I
 		}
 	})
 
-	err := parallel.Each(ctx, len(sets), max(f.Workers, 1), func(ctx context.Context, i int) error {
+	err := parallel.Each(ctx, len(sets), max(f.ReadWorkers, 1), func(ctx context.Context, i int) error {
 		mu.Lock()
 		waiting[i] = time.Now()
 		mu.Unlock()

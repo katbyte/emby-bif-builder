@@ -444,6 +444,11 @@ func TestWhatEachCommandNeeds(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--workers") {
 		t.Errorf("no workers gave %v", err)
 	}
+
+	_, _, err = run(t, "scan", "--read-workers", "0")
+	if err == nil || !strings.Contains(err.Error(), "--read-workers") {
+		t.Errorf("no read workers gave %v", err)
+	}
 }
 
 // TestLookup says what a video has, found by its path, by a BIF beside it, or by Jellyfin's ID for it.

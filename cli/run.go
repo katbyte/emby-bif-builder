@@ -93,7 +93,8 @@ func say(out io.Writer, parts ...string) {
 	}
 }
 
-// take reads what every video has, saying as each step starts and ends, and every few seconds while it reads the folders, unless told to be quiet.
+// take reads what every video has, saying as each step starts and ends, and every few seconds while it reads the folders and then the BIFs, unless
+// told to be quiet.
 func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*inventory.Inventory, error) {
 	var (
 		step          inventory.Step
@@ -107,6 +108,10 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 			step, started, last = e.Step, time.Now(), time.Now()
 		}
 		took := paint(quiet, ", in "+verify.Length(time.Since(started)))
+		things := "folders"
+		if e.Step == inventory.BIFs {
+			things = "BIFs"
+		}
 
 		switch {
 		case e.Step == inventory.EmbyVideos && !e.Ended:
@@ -118,17 +123,19 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 		case e.Step == inventory.JellyfinThumbnails:
 			say(out, paint(quiet, "Jellyfin has thumbnails of "), paint(mark, number(e.Done)), paint(quiet, " videos"), took)
 		case e.Ended:
-			say(out, paint(quiet, "read "), paint(mark, number(e.Total)), paint(quiet, " folders"), took)
+			say(out, paint(quiet, "read "), paint(mark, number(e.Total)), paint(quiet, " "+things), took)
+		case e.Done == 0 && e.Step == inventory.BIFs:
+			say(out, paint(quiet, "reading the "), paint(mark, number(e.Total)), paint(quiet, " BIFs beside them"))
 		case e.Done == 0:
 			say(out, paint(quiet, "reading the "), paint(mark, number(e.Total)), paint(quiet, " folders the videos are in"))
 		case time.Since(last) >= 5*time.Second:
 			last = time.Now()
 			far := progress(e.Done, e.Total)
-			say(out, paint(quiet, "read "), paint(far, number(e.Done)), paint(quiet, " of "), paint(mark, number(e.Total)), paint(quiet, " folders, "), paint(far, fmt.Sprintf("%d%%", e.Done*100/e.Total)))
+			say(out, paint(quiet, "read "), paint(far, number(e.Done)), paint(quiet, " of "), paint(mark, number(e.Total)), paint(quiet, " "+things+", "), paint(far, fmt.Sprintf("%d%%", e.Done*100/e.Total)))
 		}
 	}
 
-	return inventory.Take(ctx, inventory.Options{Emby: s.emby, Jellyfin: s.jellyfin, Paths: s.paths, Libraries: f.libraries(), Workers: f.Workers, Progress: report})
+	return inventory.Take(ctx, inventory.Options{Emby: s.emby, Jellyfin: s.jellyfin, Paths: s.paths, Libraries: f.libraries(), Workers: f.ReadWorkers, Progress: report})
 }
 
 // inScope says whether a video is one the commands give BIFs to: films and episodes, and extras when --extras says so.

@@ -53,7 +53,7 @@ func take(t *testing.T, s *servertest.Servers, libraries ...string) *inventory.I
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ended[inventory.EmbyVideos] != 1 || ended[inventory.JellyfinThumbnails] != 1 || ended[inventory.Folders] != 1 {
+	if ended[inventory.EmbyVideos] != 1 || ended[inventory.JellyfinThumbnails] != 1 || ended[inventory.Folders] != 1 || ended[inventory.BIFs] != 1 {
 		t.Errorf("the steps ended %v times, want each once", ended)
 	}
 
@@ -121,6 +121,21 @@ func TestTheBIFsBesideEachVideo(t *testing.T) {
 	}
 	if _, ok := b.Widest(); ok {
 		t.Error("a video whose only BIF cannot be read has a widest one")
+	}
+}
+
+// A BIF whose index runs past the part of the file read in one go is still read whole.
+func TestALongBIF(t *testing.T) {
+	t.Parallel()
+
+	s := servertest.New(t)
+	s.Library("TV", "tvshows", "tv")
+	long := s.Episode("tv/Show/Show - 01x01.mkv")
+	s.BIF(long, "Show - 01x01-320-10.bif", 16, 9, 2500)
+
+	v := video(t, take(t, s), long)
+	if len(v.BIFs) != 1 || v.BIFs[0].Err != nil || v.BIFs[0].Info.Frames != 2500 || v.BIFs[0].Info.Width != 16 {
+		t.Errorf("the long BIF read as %+v, want 2,500 pictures 16 wide", v.BIFs)
 	}
 }
 
