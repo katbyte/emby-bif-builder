@@ -5,6 +5,7 @@
 - **`scan` and `copy` no longer go quiet before the counts or the first BIF**: checking whether Jellyfin has made again the thumbnails of each video ebb cut a BIF from is a step of its own that says as it starts and ends and how far it has got, and when the share has not answered about one folder for a while, names the video and the folder. Over a share this check took many minutes with nothing said, and looked like the run had stopped.
 - **That check is done once, a few folders at a time**, so one the share is slow to answer about no longer holds up the rest.
 - **Reading the folders and BIFs is about three times quicker from a Mac over a share**: BIFs are read as a step of their own, 32 at once, so a folder of thousands no longer waits on one reader, and only the start of each is fetched, where a Mac fetched far more than was asked for. `--read-workers` sets how many are read at once; `--workers` now sets only how many BIFs are cut at once.
+- **`copy` cuts one BIF for each processor at once, where it cut 8**: cutting is picture work, with little waiting on the share, so on a Mac with 18 processors a run takes a bit over half as long. `--workers` still sets it.
 - **`scan` says as it reads how long Emby has each video as**, and how long that took.
 
 ## 0.1.1 (2026-10-20)

@@ -79,7 +79,7 @@ All can be a flag, an environment variable, or a line in a settings file.
 | `EMBY_BIF_BUILDER_NAME` | `--name` | `size` | [what the BIFs written are called](#what-the-bifs-are-called) |
 | `EMBY_BIF_BUILDER_RECORD` | `--record` | `~/.emby-bif-builder-changes.tsv` | the record of every BIF written, replaced or removed; empty for none |
 | `EMBY_BIF_BUILDER_READ_WORKERS` | `--read-workers` | `32` | how many folders and BIFs are read at once |
-| `EMBY_BIF_BUILDER_WORKERS` | `--workers` | `8` | how many BIFs are cut at once |
+| `EMBY_BIF_BUILDER_WORKERS` | `--workers` | one for each processor | how many BIFs are cut at once |
 | `EMBY_BIF_BUILDER_BUILD_WORKERS` | `--build-workers` | `1` | how many videos are decoded at once |
 | `EMBY_BIF_BUILDER_SIZE` | `--size` | `640` | how wide `build` makes the pictures, unless the video is narrower |
 | `EMBY_BIF_BUILDER_FFMPEG` | `--ffmpeg` | `ffmpeg` | the ffmpeg `build` runs |

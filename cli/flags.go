@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -19,17 +20,19 @@ import (
 	"github.com/spf13/viper"
 )
 
-// The defaults. Thirty-two folders or BIFs are read at once, past which a share answers no faster, and BIFs are cut eight at a time, as each takes
-// a processor. Videos are built from one at a time, since decoding is what a machine has least of.
+// The defaults. Thirty-two folders or BIFs are read at once, past which a share answers no faster. Videos are built from one at a time, since
+// decoding is what a machine has least of.
 const (
 	defaultReadWorkers  = 32
-	defaultWorkers      = 8
 	defaultBuildWorkers = 1
 	defaultSize         = 640
 	defaultName         = "size"
 	defaultFFmpeg       = "ffmpeg"
 	defaultRecord       = "~/.emby-bif-builder-changes.tsv"
 )
+
+// defaultWorkers is how many BIFs are cut at once: one for each processor, as cutting is all picture work and the share is barely waited on.
+var defaultWorkers = runtime.GOMAXPROCS(0)
 
 type FlagData struct {
 	EmbyDB       string `mapstructure:"emby-db-path"`
@@ -84,7 +87,7 @@ func configureFlags(root *cobra.Command) error {
 	pflags.String("name", defaultName, "what to call the BIFs written: size (<video>-640-10.bif, the width inside and the seconds apart), emby (<video>-320-10.bif, whatever the width inside) or bare (<video>.bif)")
 	pflags.String("record", defaultRecord, "the file every BIF written, replaced or removed is added to, a line each; empty keeps no record")
 	pflags.Int("read-workers", defaultReadWorkers, "how many folders and BIFs to read at once")
-	pflags.Int("workers", defaultWorkers, "how many BIFs to cut from Jellyfin's thumbnails at once")
+	pflags.Int("workers", defaultWorkers, "how many BIFs to cut from Jellyfin's thumbnails at once: one for each processor unless set")
 	pflags.Int("build-workers", defaultBuildWorkers, "how many videos to build BIFs from at once")
 	pflags.Int("size", defaultSize, "how wide to build BIFs from the video, unless the video is narrower")
 	pflags.String("ffmpeg", defaultFFmpeg, "the ffmpeg to build BIFs from the video with")
