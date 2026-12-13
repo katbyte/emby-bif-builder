@@ -26,7 +26,7 @@ class EmbyBifBuilder < Formula
   homepage "https://github.com/katbyte/emby-bif-builder"
   url "https://github.com/katbyte/emby-bif-builder/archive/refs/tags/${TAG}.tar.gz"
   sha256 "${SHA256}"
-  license "GPL-3.0-only"
+  license "AGPL-3.0-only"
   head "https://github.com/katbyte/emby-bif-builder.git", branch: "main"
 
   depends_on "go" => :build
