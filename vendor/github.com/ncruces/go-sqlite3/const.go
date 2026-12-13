@@ -267,7 +267,7 @@ const (
 	DBCONFIG_ENABLE_ATTACH_CREATE  DBConfig = 1020
 	DBCONFIG_ENABLE_ATTACH_WRITE   DBConfig = 1021
 	DBCONFIG_ENABLE_COMMENTS       DBConfig = 1022
-	DBCONFIG_FP_DIGITS             DBConfig = 1023
+	// DBCONFIG_FP_DIGITS          DBConfig = 1023
 	// DBCONFIG_MAX                DBConfig = 1023
 )
 
@@ -288,7 +288,6 @@ const (
 	FCNTL_DATA_VERSION        FcntlOpcode = 35
 	FCNTL_RESERVE_BYTES       FcntlOpcode = 38
 	FCNTL_RESET_CACHE         FcntlOpcode = 42
-	FCNTL_NULL_IO             FcntlOpcode = 43
 )
 
 // LimitCategory are the available run-time limit categories.
@@ -310,6 +309,8 @@ const (
 	LIMIT_TRIGGER_DEPTH       LimitCategory = 10
 	LIMIT_WORKER_THREADS      LimitCategory = 11
 	LIMIT_PARSER_DEPTH        LimitCategory = 12
+	LIMIT_SCHEMA              LimitCategory = 13
+	LIMIT_TRIGGER_STEPS       LimitCategory = 14
 )
 
 // AuthorizerActionCode are the integer action codes
