@@ -8,6 +8,7 @@
 - **Reading the folders and BIFs is about three times quicker from a Mac over a share**: BIFs are read as a step of their own, 32 at once, so a folder of thousands no longer waits on one reader, and only the start of each is fetched, where a Mac fetched far more than was asked for. `--read-workers` sets how many are read at once; `--workers` now sets only how many BIFs are cut at once.
 - **`copy` cuts one BIF for each processor at once, where it cut 8**: cutting is picture work, with little waiting on the share, so on a Mac with 18 processors a run takes a bit over half as long. `--workers` still sets it.
 - **`scan` says as it reads how long Emby has each video as**, and how long that took.
+- **Built with Go 1.27.5, which closes a hole that let a forged certificate pass as real.**
 
 ## 0.1.1 (2026-10-20)
 
