@@ -118,6 +118,17 @@ goimports: $(GOLANGCI_LINT) ## Fix imports with golangci-lint (goimports)
 	@echo "==> Fixing imports with golangci-lint (goimports)..."
 	$(GOLANGCI_LINT) fmt -E goimports ./...
 
+##@ Servers' ffmpeg
+# each server's own ffmpeg, copied out of its image: only the build a server runs makes pictures identical to its own. set these to the versions
+# the servers run; each lands in $(FFMPEG_DIR)/<server>/<version>, for Linux on Intel or AMD, and needs docker to fetch
+EMBY_IMAGE?=emby/embyserver:4.11.0.24
+JELLYFIN_IMAGE?=jellyfin/jellyfin:12.3
+FFMPEG_DIR?=.ffmpeg
+
+get-ffmpeg: ## Copy Emby's and Jellyfin's own ffmpeg out of their images into .ffmpeg/<server>/<version>
+	@.scripts/get-ffmpeg.sh emby $(EMBY_IMAGE) /bin/ffmpeg $(FFMPEG_DIR)
+	@.scripts/get-ffmpeg.sh jellyfin $(JELLYFIN_IMAGE) /usr/lib/jellyfin-ffmpeg/ffmpeg $(FFMPEG_DIR)
+
 ##@ Linting & Dependencies
 # markdown checked by markdownlint: every .md the repo owns
 MARKDOWN_INPUTS='*.md' 'docs/**/*.md' '.github/**/*.md'
@@ -209,4 +220,4 @@ cover-html: cover ## Run the tests with coverage and open the HTML report
 
 check-all: build test testacc lint actionlint zizmor yamllint shellcheck typos markdownlint depscheck ## Run build + tests (incl. live) + all linters + depscheck
 
-.PHONY: default all help fmt goimports build install lint lint-fix actionlint yamllint shellcheck zizmor typos typos-fix markdownlint depscheck check-all tools test test-live testacc cover cover-html
+.PHONY: default all help fmt goimports build install get-ffmpeg lint lint-fix actionlint yamllint shellcheck zizmor typos typos-fix markdownlint depscheck check-all tools test test-live testacc cover cover-html

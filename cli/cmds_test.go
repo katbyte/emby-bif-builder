@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"image/jpeg"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -748,5 +750,85 @@ func TestTallies(t *testing.T) {
 	}
 	if got := number(-1234567); got != "-1,234,567" {
 		t.Errorf("a number reads %q", got)
+	}
+}
+
+// TestTrickplayMakesJellyfinsThumbnails makes Jellyfin's thumbnails of a video it has none of, laid out as Jellyfin's settings say, and leaves the
+// rest, each for its reason. A test without ffmpeg or libjpeg-turbo is skipped.
+func TestTrickplayMakesJellyfinsThumbnails(t *testing.T) {
+	for _, p := range []string{"ffmpeg", "djpeg", "cjpeg"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip(p + " is not installed")
+		}
+	}
+
+	alone(t)
+	s := servertest.New(t)
+	s.JellyfinSettings(`<Interval>10000</Interval><WidthResolutions><int>320</int></WidthResolutions><TileWidth>2</TileWidth><TileHeight>2</TileHeight><Qscale>2</Qscale><JpegQuality>90</JpegQuality><ProcessThreads>1</ProcessThreads>`)
+
+	// a 55-second video, six thumbnails on two sheets of four
+	made := s.Episode("tv/Show/Show - 01x01 - Made.mkv")
+	id := s.Picture(made, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, AspectRatio: "16:9", FrameRate: 25, RunTime: 55 * time.Second})
+	out, err := exec.CommandContext(t.Context(), "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=55", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "matroska", s.Local(made)).CombinedOutput() //nolint:gosec // the test's own video, in its own folder
+	if err != nil {
+		t.Fatalf("making the video: %v: %s", err, out)
+	}
+
+	s.Picture(s.Episode("tv/Show/Show - 01x02 - HDR.mkv"), servertest.Picture{Codec: "hevc", PixelFormat: "yuv420p10le", Width: 3840, Height: 2160, ColorTransfer: "smpte2084", RunTime: time.Minute})
+	s.Picture(s.Episode("tv/Show/Show - 01x03 - Short.mkv"), servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, RunTime: 5 * time.Second})
+	gone := s.Episode("tv/Show/Show - 01x04 - Gone.mkv")
+	s.Picture(gone, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, RunTime: time.Minute})
+	if err := os.Remove(s.Local(gone)); err != nil {
+		t.Fatal(err)
+	}
+	s.Thumbnails(s.Episode("tv/Show/Show - 01x05 - Done.mkv"), 64, 36, 5)
+	record := set(t, s)
+
+	folder := trickplay.Info{ItemID: id, Width: 320, Columns: 2, Rows: 2}.Folder(s.Trickplay)
+	printed, said, err := run(t, "trickplay", "--dry-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := printed + said
+	for _, want := range []string{"Jellyfin has 4 videos with no thumbnails yet", "would make Show - 01x01 - Made.mkv: 6 thumbnails, 320x180", "would make 1", "1 are not found here", "1 are shorter than one thumbnail apart", "left to Jellyfin: 1 are HDR"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the dry run did not say %q:\n%s", want, all)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(folder)); err == nil {
+		t.Error("the dry run made thumbnails")
+	}
+
+	printed, said, err = run(t, "trickplay")
+	if err != nil {
+		t.Fatalf("%v:\n%s%s", err, printed, said)
+	}
+	if all := printed + said; !strings.Contains(all, "Show - 01x01 - Made.mkv: 6 thumbnails on 2 sheets, 320x180") || !strings.Contains(all, "made 1, failed 0") {
+		t.Errorf("the run said:\n%s", all)
+	}
+	for n := range 2 {
+		raw, readErr := os.ReadFile(filepath.Join(folder, fmt.Sprintf("%d.jpg", n))) //nolint:gosec // the test's own file
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		cfg, decodeErr := jpeg.DecodeConfig(bytes.NewReader(raw))
+		if decodeErr != nil || cfg.Width != 640 || cfg.Height != 360 {
+			t.Errorf("sheet %d is %dx%d (%v), want two by two thumbnails of 320x180", n, cfg.Width, cfg.Height, decodeErr)
+		}
+	}
+	if lines := recorded(t, record); len(lines) != 1 || !strings.Contains(lines[0], folder) {
+		t.Errorf("the record holds %q, want the folder made", lines)
+	}
+
+	// the sheets wait for Jellyfin to find them, and are not made again
+	printed, said, err = run(t, "trickplay")
+	if err != nil || !strings.Contains(printed+said, "1 have sheets Jellyfin has yet to find") || !strings.Contains(printed+said, "made 0, failed 0") {
+		t.Errorf("a second run gave %v:\n%s%s", err, printed, said)
+	}
+
+	// Jellyfin set to take key frames alone picks other frames, so nothing is made
+	s.JellyfinSettings(`<EnableKeyFrameOnlyExtraction>true</EnableKeyFrameOnlyExtraction>`)
+	if _, _, err := run(t, "trickplay"); err == nil || !strings.Contains(err.Error(), "key frames alone") {
+		t.Errorf("Jellyfin set to key frames gave %v, want it said", err)
 	}
 }

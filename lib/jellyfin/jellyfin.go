@@ -160,6 +160,99 @@ func (s *sets) done() []Video {
 	return s.videos
 }
 
+// videoTypes is the kinds of item Jellyfin takes thumbnails of, as its database names them.
+var videoTypes = []any{"MediaBrowser.Controller.Entities.Movies.Movie", "MediaBrowser.Controller.Entities.TV.Episode", "MediaBrowser.Controller.Entities.Trailer", "MediaBrowser.Controller.Entities.Video", "MediaBrowser.Controller.Entities.MusicVideo"}
+
+// selectWaiting asks for every video with a file and no thumbnails yet, read from the indexes as selectEveryThumbnail is, in the order of their
+// paths.
+const selectWaiting = `WITH items AS MATERIALIZED (SELECT rowid AS r, Id, Type FROM BaseItems WHERE Type IN (?, ?, ?, ?, ?)),
+paths AS MATERIALIZED (SELECT rowid AS r, Path FROM BaseItems WHERE Path IS NOT NULL)
+SELECT i.Id, p.Path, i.Type FROM items i JOIN paths p ON p.r = i.r
+WHERE NOT EXISTS (SELECT 1 FROM TrickplayInfos t WHERE t.ItemId = i.Id)
+ORDER BY p.Path`
+
+// Waiting is every video Jellyfin has a file for and has made no thumbnails of yet, in the order of their paths.
+func (d *DB) Waiting(ctx context.Context) ([]Video, error) {
+	var videos []Video
+	start := func() { videos = nil }
+	each := func(rows *sql.Rows) error {
+		var v Video
+		if err := rows.Scan(&v.ID, &v.Path, &v.Type); err != nil {
+			return err
+		}
+		v.Type = shortType(v.Type)
+		videos = append(videos, v)
+
+		return nil
+	}
+	if err := d.db.Rows(ctx, start, each, selectWaiting, videoTypes...); err != nil {
+		return nil, err
+	}
+
+	return videos, nil
+}
+
+// Picture is what Jellyfin read of a video's first picture, and how long the video runs: what decides how Jellyfin takes thumbnails of it.
+type Picture struct {
+	// Index is the picture's stream number in the file, and Codec and PixelFormat how it is stored, as ffmpeg names them.
+	Index       int
+	Codec       string
+	PixelFormat string
+	// Width and Height are its size as stored, 0 when Jellyfin has none, and AspectRatio its shape as shown, "16:9".
+	Width       int
+	Height      int
+	AspectRatio string
+	// FrameRate is the rate Jellyfin counts its frames at: the average, unless that reads as 1000 or more, then the real rate. 0 when it has none.
+	FrameRate float32
+	// HDR, Interlaced and Rotation are what Jellyfin takes thumbnails of in ways of their own: a picture of high dynamic range, one made of two
+	// fields, one stored turned by so many degrees.
+	HDR        bool
+	Interlaced bool
+	Rotation   int
+	// RunTime is how long the video runs.
+	RunTime time.Duration
+}
+
+// selectPicture asks for a video's first picture stream and how long the video runs. Jellyfin numbers files of subtitles beside the video among
+// the video's own streams, so the picture's number in the file is how many of the video's own come before it.
+const selectPicture = `SELECT (SELECT count(*) FROM MediaStreamInfos x WHERE x.ItemId = s.ItemId AND x.StreamIndex < s.StreamIndex AND coalesce(x.IsExternal, 0) = 0), s.Codec, s.PixelFormat, s.Width, s.Height, s.AspectRatio, s.AverageFrameRate, s.RealFrameRate, s.ColorTransfer, s.DvProfile, s.IsInterlaced, s.Rotation, b.RunTimeTicks
+FROM BaseItems b JOIN MediaStreamInfos s ON s.ItemId = b.Id AND s.StreamType = 1
+WHERE b.Id = ? ORDER BY s.StreamIndex LIMIT 1`
+
+// Picture is what Jellyfin read of the first picture of the video with this item ID, and false when it read none.
+func (d *DB) Picture(ctx context.Context, id string) (Picture, bool, error) {
+	var (
+		p                              Picture
+		codec, format, shape, transfer sql.NullString
+		width, height, dv, rotation    sql.NullInt64
+		average, actual                sql.NullFloat64
+		interlaced                     sql.NullBool
+		ticks                          sql.NullInt64
+	)
+	err := d.db.Retry(ctx, func() error {
+		return d.db.QueryRowContext(ctx, selectPicture, strings.ToUpper(id)).Scan(&p.Index, &codec, &format, &width, &height, &shape, &average, &actual, &transfer, &dv, &interlaced, &rotation, &ticks)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return Picture{}, false, nil
+	}
+	if err != nil {
+		return Picture{}, false, err
+	}
+
+	p.Codec, p.PixelFormat, p.AspectRatio = codec.String, format.String, shape.String
+	p.Width, p.Height, p.Rotation = int(width.Int64), int(height.Int64), int(rotation.Int64)
+	p.Interlaced, p.RunTime = interlaced.Bool, time.Duration(ticks.Int64)*100
+	// a missing average is not under 1000 either, as Jellyfin compares it
+	if average.Valid && average.Float64 < 1000 {
+		p.FrameRate = float32(average.Float64)
+	} else if actual.Valid {
+		p.FrameRate = float32(actual.Float64)
+	}
+	p.HDR = transfer.String == "smpte2084" || transfer.String == "arib-std-b67" || dv.Int64 > 0
+
+	return p, true, nil
+}
+
 // shortType is Jellyfin's type without the namespace it is written with: Episode for MediaBrowser.Controller.Entities.TV.Episode.
 func shortType(t string) string {
 	return t[strings.LastIndex(t, ".")+1:]

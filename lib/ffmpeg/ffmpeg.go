@@ -30,12 +30,17 @@ type Options struct {
 	Interval time.Duration
 	// Quality is ffmpeg's JPEG quality, 2 the best and 31 the worst.
 	Quality int
+	// Threads is how many threads ffmpeg writes the pictures with, as Jellyfin is set to use; 0 leaves it to ffmpeg.
+	Threads int
 	// Temp is where the pictures are put while they are taken, the system's own temporary folder when "".
 	Temp string
 }
 
+// CUDA is an NVIDIA card, as the --hwaccel setting spells it.
+const CUDA = "cuda"
+
 // HWAccels is the video cards a picture can be decoded on, as the --hwaccel setting spells them.
-var HWAccels = []string{"", "cuda"}
+var HWAccels = []string{"", CUDA}
 
 // Args is what ffmpeg is told, to write the pictures of video into dir.
 //
@@ -54,7 +59,7 @@ func (o Options) Args(video, dir string) []string {
 	every := strconv.FormatFloat(o.Interval.Seconds(), 'f', -1, 64)
 	size := fmt.Sprintf("w='trunc(min(%d\\,iw*sar)/2)*2':h='trunc(ow/dar/2)*2'", o.Width)
 	filter := "fps=1/" + every + ":round=up,scale=" + size + ",setsar=1"
-	if o.HWAccel == "cuda" {
+	if o.HWAccel == CUDA {
 		filter = "fps=1/" + every + ":round=up,scale_cuda=" + size + ":format=yuv420p,hwdownload,format=yuv420p,setsar=1"
 	}
 
@@ -63,6 +68,16 @@ func (o Options) Args(video, dir string) []string {
 
 // Frames takes the pictures of the video, in order. What ffmpeg says when it fails is part of the error.
 func Frames(ctx context.Context, o Options, video string) ([][]byte, error) {
+	return take(ctx, o, video, func(dir string) []string { return o.Args(video, dir) })
+}
+
+// JellyfinFrames takes the thumbnails of the stream s of a video as Jellyfin does, in order. What ffmpeg says when it fails is part of the error.
+func JellyfinFrames(ctx context.Context, o Options, video string, s Stream) ([][]byte, error) {
+	return take(ctx, o, video, func(dir string) []string { return o.JellyfinArgs(video, s, dir) })
+}
+
+// take runs ffmpeg with the arguments args gives for a temporary folder, and reads back the pictures it wrote there, in order.
+func take(ctx context.Context, o Options, video string, args func(dir string) []string) ([][]byte, error) {
 	dir, err := os.MkdirTemp(o.Temp, "ebb-frames-")
 	if err != nil {
 		return nil, err
@@ -70,7 +85,7 @@ func Frames(ctx context.Context, o Options, video string) ([][]byte, error) {
 	defer func() { _ = os.RemoveAll(dir) }()
 
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, o.Program, o.Args(video, dir)...) //nolint:gosec // the program is the user's own setting, and the video one Emby has
+	cmd := exec.CommandContext(ctx, o.Program, args(dir)...) //nolint:gosec // the program is the user's own setting, and the video one a server has
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {

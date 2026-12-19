@@ -13,9 +13,11 @@
 
 Where Jellyfin has already made thumbnails of a video, the BIF is cut from those, with no video decoded. Where it has not, the BIF can be built from the video with ffmpeg. Either way the pictures are 640 wide, where Emby's own are 320, which looks soft on a phone and blurry on a big screen.
 
+It can also make Jellyfin's own thumbnails for the videos Jellyfin has not got to, as Jellyfin would, several videos at once.
+
 **Colour means the same thing everywhere**: green is done or as it should be, yellow is something to do, red is wrong or failed, gray needs nothing, and cyan is what to look at. It is left out when the output is not a terminal.
 
-**How it behaves.** It reads Emby's and Jellyfin's databases to know what there is, and never writes to either, nor takes a lock on them. It writes only BIFs, beside their videos, and removes only a BIF it is replacing. Each BIF is written under a hidden name and renamed into place once whole, so Emby never reads half of one. Every file it writes or removes goes in a record.
+**How it behaves.** It reads Emby's and Jellyfin's databases to know what there is, and never writes to either, nor takes a lock on them. It writes only BIFs, beside their videos, and Jellyfin's thumbnails when asked, in its trickplay folder. It removes only a BIF it is replacing. Each BIF is written under a hidden name and renamed into place once whole, so Emby never reads half of one. Every file it writes or removes goes in a record.
 
 ## Install
 
@@ -44,6 +46,7 @@ ebb copy --dry-run            # what copy would do, doing nothing
 ebb copy                      # a BIF for every video Jellyfin has thumbnails of and that has none
 ebb copy --upgrade            # and replace Emby's 320-wide ones with Jellyfin's 640-wide thumbnails
 ebb build --keyframes         # a BIF from the video itself, for videos Jellyfin has not got to
+ebb trickplay                 # Jellyfin's own thumbnails, for the videos it has not got to
 ebb lookup <video, BIF or Jellyfin item ID>   # what one video has, and what copy would do for it
 ebb rename                    # name each BIF for what it holds: -320-10.bif holding 640-wide pictures becomes -640-10.bif
 ebb clean                     # remove the BIFs left behind when their video was renamed or removed
@@ -58,6 +61,7 @@ ebb clean                     # remove the BIFs left behind when their video was
 | [`scan`](docs/commands.md#scan) | reads everything once, lists each BIF that is broken, short or long for its video with the run that replaces it, each stray and each video not found, then counts each library's videos, those with a BIF and without and what copy would do, and how wide, how named and who made the BIFs; with `--pictures`, reads every picture too |
 | [`copy`](docs/commands.md#copy) | cuts a BIF from Jellyfin's thumbnail sheets for each video that has none; with `--upgrade`, also replaces BIFs narrower than Jellyfin's thumbnails, and removes the old ones |
 | [`build`](docs/commands.md#build) | builds a BIF from the video with ffmpeg, for videos Jellyfin has no thumbnails of |
+| [`trickplay`](docs/commands.md#trickplay) | makes Jellyfin's own thumbnails of each video it has none of, as Jellyfin would, for Jellyfin to find |
 | [`lookup`](docs/commands.md#lookup) | says what a video, a BIF beside one, a Jellyfin item ID or a trickplay folder is, and what each server has for it |
 | [`rename`](docs/commands.md#rename) | names each BIF for what it holds, `<video>-<width>-<seconds>.bif`, so a `-320-10.bif` holding pictures 640 wide becomes `-640-10.bif` |
 | [`clean`](docs/commands.md#clean) | removes the strays scan lists: BIFs whose video is no longer beside them, and half-written ones |
@@ -82,7 +86,7 @@ All can be a flag, an environment variable, or a line in a settings file.
 | `EMBY_BIF_BUILDER_WORKERS` | `--workers` | one for each processor | how many BIFs are cut at once |
 | `EMBY_BIF_BUILDER_BUILD_WORKERS` | `--build-workers` | `1` | how many videos are decoded at once |
 | `EMBY_BIF_BUILDER_SIZE` | `--size` | `640` | how wide `build` makes the pictures, unless the video is narrower |
-| `EMBY_BIF_BUILDER_FFMPEG` | `--ffmpeg` | `ffmpeg` | the ffmpeg `build` runs |
+| `EMBY_BIF_BUILDER_FFMPEG` | `--ffmpeg` | `ffmpeg` | the ffmpeg `build` and `trickplay` run |
 | `EMBY_BIF_BUILDER_HWACCEL` | `--hwaccel` | none | `cuda` to decode on an NVIDIA card |
 | `EMBY_BIF_BUILDER_KEYFRAMES` | `--keyframes` | `false` | decode only key frames: many times faster, each picture the key frame at or before its time |
 | `EMBY_BIF_BUILDER_LOG` | | `WARN` | log level: `INFO` or `DEBUG` say more |
@@ -103,6 +107,10 @@ Anywhere that can read the two databases and Jellyfin's trickplay folder, and re
 The databases are opened read-only and as if they could not change, so no lock is taken and the servers never wait on `ebb`, even over a share. What a server wrote in its last few minutes and has not yet folded into its database file is seen on the next run.
 
 `build` needs ffmpeg where it runs. It decodes on the processor unless told `--hwaccel cuda`, so a video card Jellyfin is busy with is left to it.
+
+`trickplay` also needs libjpeg-turbo's `djpeg` and `cjpeg` (`brew install jpeg-turbo`, or `apt install libjpeg-turbo-progs`), and leave to write to Jellyfin's trickplay folder.
+
+For thumbnails identical to Jellyfin's, byte for byte, `trickplay` needs Jellyfin's own ffmpeg. `make get-ffmpeg` copies Emby's and Jellyfin's out of their Docker images into `.ffmpeg/<server>/<version>/`, for Linux on Intel or AMD; `EMBY_IMAGE` and `JELLYFIN_IMAGE` pick the versions. Then `--ffmpeg .ffmpeg/jellyfin/12.3/ffmpeg`.
 
 ## What the BIFs are called
 

@@ -1,6 +1,6 @@
 # Commands
 
-Every command reads Emby's libraries and videos from its database, then reads each folder the videos are in, once, for whether each video is there and what BIFs are beside it. Over a share that takes a few minutes for a few hundred thousand videos; a line on the way says how far it has got. `--quiet` leaves that out.
+Every command but `trickplay` reads Emby's libraries and videos from its database, then reads each folder the videos are in, once, for whether each video is there and what BIFs are beside it. Over a share that takes a few minutes for a few hundred thousand videos; a line on the way says how far it has got. `--quiet` leaves that out.
 
 A BIF is any file beside a video named `<video>.bif` or `<video>-<width>-<seconds>.bif`, where `<video>` is the video's file name without its extension. What a BIF holds is read from the file itself, not its name: a `-320-10.bif` can hold pictures 640 wide.
 
@@ -84,6 +84,20 @@ For each video Jellyfin has no thumbnails of, and that has no BIF, ffmpeg decode
 With `--upgrade`, a BIF narrower than `--size`, and narrower than the video itself as Emby read it, is replaced, as is one that cannot be read.
 
 Without `--jf-db-path`, every video without a BIF is built from, Jellyfin's or not.
+
+## trickplay
+
+Makes Jellyfin's own thumbnails of each video it has none of yet, as Jellyfin would: the same frames, the same size, the same sheets, in its trickplay folder. Jellyfin makes them one video at a time; `ebb` makes `--build-workers` at once, and can run on another machine. It reads Jellyfin alone, not Emby.
+
+How they are made is read from Jellyfin's settings, `config/system.xml` beside its `data` folder, and ffmpeg is told what Jellyfin tells it. `--hwaccel cuda` decodes on an NVIDIA card the videos Jellyfin would put there.
+
+Jellyfin adds the sheets to its database when its trickplay task or a library scan next reaches each video. `ebb` never writes to the database. A video whose folder is already there is left until Jellyfin finds it. Jellyfin works out how many thumbnails a set holds from the video's length, so it can be one or two out at the end, more for a video whose file gives the wrong frame rate.
+
+Left to Jellyfin: videos that are HDR, interlaced or turned, which it makes its own way, and every video when it is set to key frames alone.
+
+It needs libjpeg-turbo's `djpeg` and `cjpeg`, which read and write the sheets as Jellyfin does. A set is written in a hidden folder and moved into place once whole, so Jellyfin never finds half of one.
+
+With Jellyfin's own ffmpeg, from `make get-ffmpeg`, the sheets are Jellyfin's byte for byte. With another they hold the same pictures, a shade or so apart. A video Jellyfin shrinks on its video card also needs `--hwaccel cuda` and that card.
 
 ## lookup
 

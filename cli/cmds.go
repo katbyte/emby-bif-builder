@@ -22,7 +22,8 @@ file beside each video. Where Jellyfin has made thumbnails of a video, the BIF i
 those, with nothing decoded; where it has not, the BIF can be built from the video with ffmpeg.
 
 It reads Emby's and Jellyfin's databases to know what there is, and never writes to either.
-It writes only BIFs, beside their videos, and removes only a BIF it is replacing.
+It writes only BIFs, beside their videos, and removes only a BIF it is replacing; and, when
+asked, Jellyfin's own thumbnails, in its trickplay folder.
 Complete documentation is available at https://github.com/katbyte/emby-bif-builder`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Run \"ebb help\" for more information about available ebb commands.")
@@ -41,7 +42,7 @@ Complete documentation is available at https://github.com/katbyte/emby-bif-build
 		},
 	})
 
-	root.AddCommand(scanCmd(), copyCmd(), buildCmd(), renameCmd(), lookupCmd(), cleanCmd())
+	root.AddCommand(scanCmd(), copyCmd(), buildCmd(), trickplayCmd(), renameCmd(), lookupCmd(), cleanCmd())
 
 	if err := configureFlags(root); err != nil {
 		return nil, fmt.Errorf("unable to configure flags: %w", err)

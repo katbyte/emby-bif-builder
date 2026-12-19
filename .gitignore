@@ -9,3 +9,4 @@ ebb
 __pycache__/
 .emby-bif-builder
 .coverage/
+.ffmpeg/

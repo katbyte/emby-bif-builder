@@ -1,5 +1,5 @@
-// Package trickplay reads Jellyfin's thumbnail sheets: the grids of small pictures Jellyfin takes of a video every few seconds and keeps in its
-// trickplay folder, under the video's item ID.
+// Package trickplay reads and makes Jellyfin's thumbnail sheets: the grids of small pictures Jellyfin takes of a video every few seconds and keeps
+// in its trickplay folder, under the video's item ID.
 package trickplay
 
 import (

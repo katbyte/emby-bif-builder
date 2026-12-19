@@ -92,3 +92,64 @@ func TestADatabaseThatIsNotThere(t *testing.T) {
 		t.Errorf("a folder opened as a database gave %v", err)
 	}
 }
+
+// The videos waiting are every film, episode, trailer and other video Jellyfin has a file of and no thumbnails of, in the order of their paths.
+func TestVideosWaitingForThumbnails(t *testing.T) {
+	t.Parallel()
+
+	s := servertest.New(t)
+	s.Thumbnails(s.Episode("tv/Show/Show - 01x01.mkv"), 32, 18, 5)
+	b := s.JellyfinVideo("/mnt/video/tv/Show/Show - 01x03.mkv")
+	a := s.JellyfinVideo("/mnt/video/tv/Show/Show - 01x02.mkv")
+	s.Done()
+
+	db, err := jellyfin.Open(t.Context(), s.JellyfinDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	waiting, err := db.Waiting(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(waiting) != 2 || waiting[0].ID != a || waiting[1].ID != b || waiting[0].Type != "Episode" || waiting[0].Path != "/mnt/video/tv/Show/Show - 01x02.mkv" {
+		t.Errorf("waiting are %+v, want 01x02 then 01x03", waiting)
+	}
+}
+
+// What Jellyfin read of a video's picture is found by its ID: its number among the file's own streams, how it is stored, its size and shape, the
+// rate its frames are counted at, and what Jellyfin makes thumbnails of its own way.
+func TestWhatJellyfinReadOfAPicture(t *testing.T) {
+	t.Parallel()
+
+	s := servertest.New(t)
+	plain := s.Picture("/mnt/video/films/Plain.mkv", servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1920, Height: 1080, AspectRatio: "16:9", FrameRate: 23.976023976, RunTime: 90 * time.Minute})
+	// a file of subtitles beside the video comes first in Jellyfin's numbering, and is not among the file's own streams
+	subtitled := s.Picture("/mnt/video/films/Subtitled.mkv", servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 640, Height: 480, Subtitles: 1, ColorTransfer: "smpte2084", Interlaced: true})
+	none := s.JellyfinVideo("/mnt/video/films/None.mkv")
+	s.Done()
+
+	db, err := jellyfin.Open(t.Context(), s.JellyfinDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	p, ok, err := db.Picture(t.Context(), plain)
+	if err != nil || !ok {
+		t.Fatalf("the plain film's picture: %t, %v", ok, err)
+	}
+	if p.Index != 0 || p.Codec != "h264" || p.PixelFormat != "yuv420p" || p.Width != 1920 || p.Height != 1080 || p.AspectRatio != "16:9" || p.FrameRate != float32(23.976023976) || p.RunTime != 90*time.Minute || p.HDR || p.Interlaced {
+		t.Errorf("the plain film's picture is %+v", p)
+	}
+
+	p, ok, err = db.Picture(t.Context(), strings.ToLower(subtitled))
+	if err != nil || !ok || p.Index != 0 || !p.HDR || !p.Interlaced {
+		t.Errorf("the subtitled film's picture is %+v (%t, %v), want stream 0 of the file, HDR and interlaced", p, ok, err)
+	}
+
+	if _, ok, err := db.Picture(t.Context(), none); ok || err != nil {
+		t.Errorf("a video with no picture read had one (%v)", err)
+	}
+}

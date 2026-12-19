@@ -15,7 +15,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// Record is a list of every BIF ebb wrote, replaced or removed, a line each: when, what was done, the file, and why. It is only ever added to.
+// Record is a list of every BIF and set of Jellyfin thumbnails ebb wrote, replaced or removed, a line each: when, what was done, the file, and
+// why. It is only ever added to.
 type Record struct {
 	mu   sync.Mutex
 	f    *os.File
@@ -36,8 +37,8 @@ func OpenRecord(path string) (*Record, error) {
 	return &Record{f: f, Path: path}, nil
 }
 
-// add writes one line to the record, with tabs between its parts: when, what was done, the file, and why.
-func (r *Record) add(what, path, why string) error {
+// Add writes one line to the record, with tabs between its parts: when, what was done, the file, and why.
+func (r *Record) Add(what, path, why string) error {
 	if r == nil {
 		return nil
 	}
@@ -99,7 +100,7 @@ func Put(target string, data []byte, overwrite bool, replace []string, rec *Reco
 		what = "replaced"
 	}
 	changes := []Change{{What: what, Path: target}}
-	if err := rec.add(what, target, why); err != nil {
+	if err := rec.Add(what, target, why); err != nil {
 		return changes, err
 	}
 
@@ -122,7 +123,7 @@ func Put(target string, data []byte, overwrite bool, replace []string, rec *Reco
 		}
 
 		changes = append(changes, Change{What: "removed", Path: old})
-		if err := rec.add("removed", old, "replaced by "+filepath.Base(target)); err != nil {
+		if err := rec.Add("removed", old, "replaced by "+filepath.Base(target)); err != nil {
 			return changes, err
 		}
 	}
@@ -137,7 +138,7 @@ func Remove(path string, rec *Record, why string) error {
 		return err
 	}
 
-	return rec.add("removed", path, why)
+	return rec.Add("removed", path, why)
 }
 
 // Rename gives a file a new name in the same place, never over a file already there, and adds the renaming to the record.
@@ -154,7 +155,7 @@ func Rename(from, to string, rec *Record, why string) error {
 		return fmt.Errorf("renaming %s: it is not there under its new name: %w", filepath.Base(from), err)
 	}
 
-	return rec.add("renamed", to, why)
+	return rec.Add("renamed", to, why)
 }
 
 // removeFile removes the file with rm, and says whether it did: false for a file already gone. A share can say a file is not there that its folder

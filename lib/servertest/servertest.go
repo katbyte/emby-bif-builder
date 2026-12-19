@@ -38,7 +38,7 @@ type Servers struct {
 	// Media is where the test finds what the servers see under ServerRoot, and Trickplay is Jellyfin's trickplay folder.
 	Media     string
 	Trickplay string
-	// EmbyDB and JellyfinDB are the two databases.
+	// EmbyDB and JellyfinDB are the two databases. Jellyfin's is in data/ and its settings in config/, side by side, as Jellyfin keeps them.
 	EmbyDB     string
 	JellyfinDB string
 
@@ -66,8 +66,9 @@ INSERT INTO ItemExtradataTypes (Name) VALUES ('ThumbnailImageExtraction'), ('Int
 `
 
 const jellyfinSchema = `
-CREATE TABLE BaseItems (Id TEXT NOT NULL PRIMARY KEY, Path TEXT NULL, Type TEXT NOT NULL);
+CREATE TABLE BaseItems (Id TEXT NOT NULL PRIMARY KEY, Path TEXT NULL, Type TEXT NOT NULL, RunTimeTicks INTEGER NULL);
 CREATE INDEX IX_BaseItems_Path ON BaseItems (Path);
+CREATE TABLE MediaStreamInfos (ItemId TEXT NOT NULL, StreamIndex INTEGER NOT NULL, StreamType INTEGER NOT NULL, Codec TEXT NULL, PixelFormat TEXT NULL, Width INTEGER NULL, Height INTEGER NULL, AspectRatio TEXT NULL, AverageFrameRate REAL NULL, RealFrameRate REAL NULL, ColorTransfer TEXT NULL, DvProfile INTEGER NULL, IsInterlaced INTEGER NULL, Rotation INTEGER NULL, IsExternal INTEGER NOT NULL DEFAULT 0, Path TEXT NULL, PRIMARY KEY (ItemId, StreamIndex));
 CREATE TABLE TrickplayInfos (ItemId TEXT NOT NULL, Width INTEGER NOT NULL, Height INTEGER NOT NULL, TileWidth INTEGER NOT NULL, TileHeight INTEGER NOT NULL, ThumbnailCount INTEGER NOT NULL, Interval INTEGER NOT NULL, Bandwidth INTEGER NOT NULL, PRIMARY KEY (ItemId, Width));
 `
 
@@ -76,7 +77,7 @@ func New(tb testing.TB) *Servers {
 	tb.Helper()
 
 	root := tb.TempDir()
-	s := &Servers{t: tb, Media: filepath.Join(root, "media"), Trickplay: filepath.Join(root, "trickplay"), EmbyDB: filepath.Join(root, "emby", "library.db"), JellyfinDB: filepath.Join(root, "jellyfin", "jellyfin.db"), nextID: 1000}
+	s := &Servers{t: tb, Media: filepath.Join(root, "media"), Trickplay: filepath.Join(root, "trickplay"), EmbyDB: filepath.Join(root, "emby", "library.db"), JellyfinDB: filepath.Join(root, "jellyfin", "data", "jellyfin.db"), nextID: 1000}
 	for _, dir := range []string{s.Media, s.Trickplay, filepath.Dir(s.EmbyDB), filepath.Dir(s.JellyfinDB)} {
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			tb.Fatal(err)
@@ -257,6 +258,56 @@ func (s *Servers) JellyfinVideo(path string) string {
 	s.exec(s.jellyfinDB(), "INSERT INTO BaseItems (Id, Path, Type) VALUES (?, ?, ?)", id, path, "MediaBrowser.Controller.Entities.TV.Episode")
 
 	return id
+}
+
+// Picture is a video's first picture as Jellyfin read it, and how long the video runs.
+type Picture struct {
+	Codec, PixelFormat string
+	Width, Height      int
+	AspectRatio        string
+	FrameRate          float64
+	ColorTransfer      string
+	Interlaced         bool
+	RunTime            time.Duration
+	// Subtitles is how many files of subtitles are beside the video, which Jellyfin numbers ahead of the video's own streams.
+	Subtitles int
+}
+
+// Picture says what Jellyfin read of the picture of the video at path, as the servers see it, adding the video to Jellyfin when it is not there.
+// It returns the video's ID.
+func (s *Servers) Picture(path string, p Picture) string {
+	s.t.Helper()
+
+	var id string
+	err := s.jellyfinDB().QueryRowContext(s.t.Context(), "SELECT Id FROM BaseItems WHERE Path = ?", path).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		id = s.JellyfinVideo(path)
+	} else if err != nil {
+		s.t.Fatal(err)
+	}
+
+	s.exec(s.jellyfinDB(), "UPDATE BaseItems SET RunTimeTicks = ? WHERE Id = ?", int64(p.RunTime/100), id)
+	for n := range p.Subtitles {
+		s.exec(s.jellyfinDB(), "INSERT INTO MediaStreamInfos (ItemId, StreamIndex, StreamType, Codec, IsExternal, Path) VALUES (?, ?, 2, 'subrip', 1, ?)", id, n, strings.TrimSuffix(path, filepath.Ext(path))+".srt")
+	}
+	s.exec(s.jellyfinDB(), "INSERT INTO MediaStreamInfos (ItemId, StreamIndex, StreamType, Codec, PixelFormat, Width, Height, AspectRatio, AverageFrameRate, RealFrameRate, ColorTransfer, IsInterlaced, Rotation) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)", id, p.Subtitles, p.Codec, p.PixelFormat, p.Width, p.Height, p.AspectRatio, p.FrameRate, p.FrameRate, p.ColorTransfer, p.Interlaced)
+	s.exec(s.jellyfinDB(), "INSERT INTO MediaStreamInfos (ItemId, StreamIndex, StreamType, Codec) VALUES (?, ?, 0, 'aac')", id, p.Subtitles+1)
+
+	return id
+}
+
+// JellyfinSettings writes Jellyfin's system.xml with these trickplay settings, the parts between <TrickplayOptions> and its end.
+func (s *Servers) JellyfinSettings(options string) {
+	s.t.Helper()
+
+	path := filepath.Join(filepath.Dir(filepath.Dir(s.JellyfinDB)), "config", "system.xml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		s.t.Fatal(err)
+	}
+	xml := "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<ServerConfiguration>\n  <TrickplayOptions>" + options + "</TrickplayOptions>\n</ServerConfiguration>\n"
+	if err := os.WriteFile(path, []byte(xml), 0o600); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 // Shade is the grey Jellyfin's thumbnail k is painted, so a test can tell which thumbnail a BIF's picture was cut from.
