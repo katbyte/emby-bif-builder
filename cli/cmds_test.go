@@ -782,6 +782,7 @@ func TestTrickplayMakesJellyfinsThumbnails(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Thumbnails(s.Episode("tv/Show/Show - 01x05 - Done.mkv"), 64, 36, 5)
+	s.Picture(s.Episode("tv/Show/backdrops/theme.mp4"), servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, RunTime: time.Minute})
 	record := set(t, s)
 
 	folder := trickplay.Info{ItemID: id, Width: 320, Columns: 2, Rows: 2}.Folder(s.Trickplay)
@@ -790,7 +791,7 @@ func TestTrickplayMakesJellyfinsThumbnails(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := printed + said
-	for _, want := range []string{"Jellyfin has 4 videos with no thumbnails yet", "would make Show - 01x01 - Made.mkv: 6 thumbnails, 320x180", "would make 1", "1 are not found here", "1 are shorter than one thumbnail apart", "left to Jellyfin: 1 are HDR"} {
+	for _, want := range []string{"Jellyfin has 5 videos with no thumbnails yet", "would make Show - 01x01 - Made.mkv: 6 thumbnails, 320x180", "would make 1", "1 are not found here", "1 are in a backdrops folder", "1 are shorter than one thumbnail apart", "left to Jellyfin: 1 are HDR"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the dry run did not say %q:\n%s", want, all)
 		}

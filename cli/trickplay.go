@@ -137,6 +137,7 @@ const (
 	leftWaiting    = "have sheets Jellyfin has yet to find"
 	leftNotHere    = "are not found here"
 	leftDisc       = "are discs, which Jellyfin makes none of"
+	leftBackdrop   = "are in a backdrops folder, as theme videos are, which Jellyfin makes none of"
 	leftShort      = "are shorter than one thumbnail apart, which Jellyfin makes none of"
 	leftNoPicture  = "have no picture Jellyfin read"
 	leftHDR        = "are HDR"
@@ -322,6 +323,11 @@ func (m maker) folder(job sheetJob, width int) string {
 func (m maker) look(ctx context.Context, v jellyfin.Video) (job sheetJob, why string, err error) {
 	job = sheetJob{video: v, local: m.paths.Local(v.Path)}
 
+	// Jellyfin plays a video in a backdrops folder behind its page, and makes no thumbnails of it
+	if strings.EqualFold(filepath.Base(filepath.Dir(v.Path)), "backdrops") {
+		return job, leftBackdrop, nil
+	}
+
 	// sheets made by an earlier run, or by Jellyfin as this one began, wait for Jellyfin to find them
 	if _, err := os.Stat(filepath.Dir(trickplay.Info{ItemID: v.ID}.Folder(m.root))); err == nil {
 		return job, leftWaiting, nil
@@ -406,7 +412,7 @@ func (t *sheetsTally) say(dry bool, rec *place.Record) {
 	}
 
 	var jellyfins, others []string
-	for _, why := range []string{leftWaiting, leftNotHere, leftDisc, leftShort, leftNoPicture, leftHDR, leftInterlaced, leftTurned} {
+	for _, why := range []string{leftWaiting, leftNotHere, leftDisc, leftBackdrop, leftShort, leftNoPicture, leftHDR, leftInterlaced, leftTurned} {
 		n := t.left[why]
 		if n == 0 {
 			continue

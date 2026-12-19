@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 (2026-12-19)
+
+- **`trickplay` leaves videos in a `backdrops` folder**, such as theme videos, which Jellyfin makes no thumbnails of.
+
 ## 0.2.0 (2026-12-19)
 
 - **The licence is now AGPL-3.0.** Anyone who runs a changed copy for others over a network must share their changes.

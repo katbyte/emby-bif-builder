@@ -93,7 +93,7 @@ How they are made is read from Jellyfin's settings, `config/system.xml` beside i
 
 Jellyfin adds the sheets to its database when its trickplay task or a library scan next reaches each video. `ebb` never writes to the database. A video whose folder is already there is left until Jellyfin finds it. Jellyfin works out how many thumbnails a set holds from the video's length, so it can be one or two out at the end, more for a video whose file gives the wrong frame rate.
 
-Left to Jellyfin: videos that are HDR, interlaced or turned, which it makes its own way, and every video when it is set to key frames alone.
+Left to Jellyfin: videos that are HDR, interlaced or turned, which it makes its own way, and every video when it is set to key frames alone. Videos in a `backdrops` folder, as theme videos are, are left too, as Jellyfin makes none of them.
 
 It needs libjpeg-turbo's `djpeg` and `cjpeg`, which read and write the sheets as Jellyfin does. A set is written in a hidden folder and moved into place once whole, so Jellyfin never finds half of one.
 
