@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-19)
 
 - **The licence is now AGPL-3.0.** Anyone who runs a changed copy for others over a network must share their changes.
 - **`scan` and `copy` no longer go quiet before the counts or the first BIF**: checking whether Jellyfin has made again the thumbnails of each video ebb cut a BIF from is a step of its own that says as it starts and ends and how far it has got, and when the share has not answered about one folder for a while, names the video and the folder. Over a share this check took many minutes with nothing said, and looked like the run had stopped.
