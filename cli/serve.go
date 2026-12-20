@@ -33,7 +33,17 @@ const (
 	defaultState  = "~/.emby-bif-builder-serve.json"
 	checkEvery    = time.Hour
 	keptRounds    = 50
+	keptFailures  = 200
+	keptDays      = 365
 	shownChanges  = 40
+	shownFailures = 20
+)
+
+// What a loop is doing between rounds, and the kinds of video a round fails on, as the page says them.
+const (
+	waiting          = "waiting"
+	failedThumbnails = "thumbnails"
+	failedBIF        = "BIF"
 )
 
 // serveEnvNames binds each of serve's own settings to its environment variable, as envNames does the settings every command shares.
@@ -52,11 +62,12 @@ func serveCmd() *cobra.Command {
 
 Every hour it reads Jellyfin's log and makes the thumbnails of each video Jellyfin failed on,
 as trickplay does, then goes on through the rest Jellyfin has yet to make until the hour is
-up, unless --failed-only is given. Once a day, or as --every says, it first runs copy --upgrade,
-so Emby's BIFs are Jellyfin's 640-wide thumbnails.
+up, unless --failed-only is given. Alongside, once a day or as --every says, it runs
+copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide thumbnails.
 
-A web page on --listen shows what it is doing, each library's videos, BIFs and thumbnails,
-each round and the latest changes. The counts and rounds are kept in --state, so a restart
+A web page on --listen shows what each is doing, each library's videos, BIFs and thumbnails,
+the backlog by day and about when it will be done, the videos that failed, each round and the
+latest changes. The counts and rounds are kept in --state, so a restart
 shows them again and keeps to the schedule.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -148,9 +159,10 @@ type serving struct {
 
 // server keeps at it, and serves the page saying how it stands.
 type server struct {
-	f    *FlagData
-	set  serving
-	live *live
+	f   *FlagData
+	set serving
+	// making is how far the round making thumbnails has got, and copying the round upgrading BIFs: the two go side by side.
+	making, copying *live
 
 	mu    sync.Mutex
 	state pageState
@@ -158,12 +170,48 @@ type server struct {
 	nextCopy, nextCheck time.Time
 }
 
-// live is how far the run under way has got, for the page to show while it goes. A nil one counts nothing.
+// newServer is a server set to run, with nothing done yet.
+func newServer(f *FlagData, set serving) *server {
+	sv := &server{f: f, set: set}
+	sv.making, sv.copying = &live{sv: sv, kind: failedThumbnails}, &live{sv: sv, kind: failedBIF}
+
+	return sv
+}
+
+// live is how far the run under way in one of the two loops has got, for the page to show while it goes. A nil one counts nothing.
 type live struct {
 	mu                   sync.Mutex
 	what                 string
 	since                time.Time
 	ended, total, failed int
+
+	// sv is told of each video the run fails on or makes, as kind, so the page lists those still failing.
+	sv   *server
+	kind string
+}
+
+// now is what the loop is doing, as the page says it, with when its next round is due.
+func (l *live) now(name string, next time.Time) pageNow {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return pageNow{Name: name, What: l.what, Since: l.since, Next: next, Ended: l.ended, Total: l.total, Failed: l.failed}
+}
+
+// fail notes a video the run failed on, for the page to list.
+func (l *live) fail(video string, err error) {
+	if l == nil || l.sv == nil {
+		return
+	}
+	l.sv.noteFailure(l.kind, video, err)
+}
+
+// made notes a video the run made, so it is no longer listed as failing.
+func (l *live) made(video string) {
+	if l == nil || l.sv == nil {
+		return
+	}
+	l.sv.noteMade(l.kind, video)
 }
 
 // start says a new run has begun.
@@ -193,11 +241,42 @@ type pageState struct {
 	// LastCopy is when Emby's BIFs were last upgraded, and Counts what there was as that began.
 	LastCopy time.Time   `json:"last_copy"`
 	Counts   *pageCounts `json:"counts,omitempty"`
-	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found.
-	Waiting int `json:"waiting"`
-	// Rounds is the latest rounds, newest first.
-	Rounds []pageRound `json:"rounds"`
+	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, and History the last such count of each day.
+	Waiting int         `json:"waiting"`
+	History []pagePoint `json:"history"`
+	// Rounds is the latest rounds, and Failures the videos they failed on, one each, newest first.
+	Rounds   []pageRound   `json:"rounds"`
+	Failures []pageFailure `json:"failures"`
 }
+
+// pagePoint is how many videos Jellyfin had no thumbnails of at the end of a day.
+type pagePoint struct {
+	Day     string `json:"day"`
+	Waiting int    `json:"waiting"`
+}
+
+// pageFailure is a video a round failed on, how often and when it first and last did, and why the last time.
+type pageFailure struct {
+	What  string    `json:"what"`
+	Video string    `json:"video"`
+	Err   string    `json:"err"`
+	Times int       `json:"times"`
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// Name is the video's file name.
+func (f pageFailure) Name() string { return filepath.Base(f.Video) }
+
+// pageNow is what one of the two loops is doing, as the page's Now card says it.
+type pageNow struct {
+	Name, What           string
+	Since, Next          time.Time
+	Ended, Total, Failed int
+}
+
+// Waiting is whether the loop is waiting for its next round.
+func (n pageNow) Waiting() bool { return n.What == waiting }
 
 // pageCounts is each library's videos and BIFs, the BIFs by width, and Jellyfin's thumbnails by width.
 type pageCounts struct {
@@ -282,7 +361,7 @@ func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
 	ctx, cancel := context.WithCancel(signalled)
 	defer cancel()
 
-	sv := &server{f: f, set: set, live: &live{}}
+	sv := newServer(f, set)
 	if err := sv.load(); err != nil {
 		return fmt.Errorf("--state (%s): %w", serveEnvNames["state"], err)
 	}
@@ -300,12 +379,10 @@ func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
 	out := cmd.ErrOrStderr()
 	say(out, paint(quiet, "the page is on "), paint(mark, set.listen))
 
-	// once stopped, the run under way is let finish putting away what it was writing
-	looped := make(chan struct{})
-	go func() {
-		sv.loop(ctx, out)
-		close(looped)
-	}()
+	// the two loops go side by side; once stopped, the rounds under way are let finish putting away what they were writing
+	var loops sync.WaitGroup
+	loops.Go(func() { sv.sheetsLoop(ctx, out) })
+	loops.Go(func() { sv.copyLoop(ctx, out) })
 
 	var err error
 	select {
@@ -314,29 +391,22 @@ func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
 		err = fmt.Errorf("--listen (%s): %w", serveEnvNames["listen"], err)
 		cancel()
 	}
-	<-looped
+	loops.Wait()
 
 	return err
 }
 
-// loop does each round as it is due until ctx ends: BIFs upgraded on the schedule, then Jellyfin's thumbnails until the next hour.
-func (sv *server) loop(ctx context.Context, out io.Writer) {
+// sheetsLoop makes Jellyfin's thumbnails an hour at a time, until ctx ends.
+func (sv *server) sheetsLoop(ctx context.Context, out io.Writer) {
 	for ctx.Err() == nil {
-		if !time.Now().Before(sv.nextCopy) {
-			sv.copyRound(ctx, out)
-		}
-
 		until := time.Now().Add(checkEvery)
-		if sv.nextCopy.Before(until) {
-			until = sv.nextCopy
-		}
 		sv.mu.Lock()
 		sv.nextCheck = until
 		sv.mu.Unlock()
 
 		sv.sheetsRound(ctx, out, until)
 
-		sv.live.start("waiting")
+		sv.making.start(waiting)
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Until(until)):
@@ -344,12 +414,30 @@ func (sv *server) loop(ctx context.Context, out io.Writer) {
 	}
 }
 
+// copyLoop upgrades Emby's BIFs each time they are due, until ctx ends.
+func (sv *server) copyLoop(ctx context.Context, out io.Writer) {
+	for ctx.Err() == nil {
+		sv.mu.Lock()
+		next := sv.nextCopy
+		sv.mu.Unlock()
+
+		sv.copying.start(waiting)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(next)):
+		}
+
+		sv.copyRound(ctx, out)
+	}
+}
+
 // copyRound upgrades Emby's BIFs from Jellyfin's thumbnails, as copy --upgrade does, and counts what there is once done.
 func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	r := pageRound{What: roundBIFs, Began: time.Now()}
-	sv.live.start("upgrading Emby's BIFs from Jellyfin's thumbnails")
+	sv.copying.start("upgrading")
 
-	t, counts, err := copyBIFs(withLive(ctx, sv.live), sv.f, out, copyRun{upgrade: true, count: true})
+	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true})
 	if t != nil {
 		r.Made, r.Replaced, r.Removed, r.Failed = t.done[plan.Make], t.done[plan.Upgrade]+t.done[plan.Remake], t.removed, t.failed
 	}
@@ -374,26 +462,44 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 // sheetsRound makes Jellyfin's thumbnails, those it failed on first, until the time is up: those alone with --failed-only.
 func (sv *server) sheetsRound(ctx context.Context, out io.Writer, until time.Time) {
 	r := pageRound{What: roundThumbnails, Began: time.Now()}
+	sv.making.start("making")
 	if sv.set.failedOnly {
 		r.What = roundFailures
+		sv.making.start("making those Jellyfin failed on")
 	}
-	sv.live.start("making " + r.What)
 
-	t, err := makeSheets(withLive(ctx, sv.live), sv.f, out, sheetsRun{failedOnly: sv.set.failedOnly, until: until})
+	t, err := makeSheets(withLive(ctx, sv.making), sv.f, out, sheetsRun{failedOnly: sv.set.failedOnly, until: until})
 	if t != nil {
 		r.Made, r.Failed, r.Mended, r.Wider = t.made, t.failed, t.mended, t.wider
 		sv.mu.Lock()
 		if !sv.set.failedOnly {
 			sv.state.Waiting = t.waiting
+			sv.state.History = daily(sv.state.History, time.Now(), t.waiting)
 		}
 		sv.mu.Unlock()
 	}
 
 	// a round that found nothing to do is not worth a line of its own
 	if err == nil && r.Made+r.Failed == 0 {
+		sv.keep()
+
 		return
 	}
 	sv.ended(out, r, err)
+}
+
+// daily is the daily counts with today's set to n: the last count of each day is kept, for a year.
+func daily(history []pagePoint, now time.Time, n int) []pagePoint {
+	day := now.Local().Format(time.DateOnly)
+	if len(history) > 0 && history[len(history)-1].Day == day {
+		history = slices.Clone(history)
+		history[len(history)-1].Waiting = n
+
+		return history
+	}
+	history = append(slices.Clip(history), pagePoint{Day: day, Waiting: n})
+
+	return history[max(0, len(history)-keptDays):]
 }
 
 // ended adds a round to those the page shows, says why it failed when it did, and keeps the state.
@@ -409,8 +515,44 @@ func (sv *server) ended(out io.Writer, r pageRound, err error) {
 	sv.state.Rounds = sv.state.Rounds[:min(len(sv.state.Rounds), keptRounds)]
 	sv.mu.Unlock()
 
+	sv.keep()
+}
+
+// keep writes the state file, and says when it could not.
+func (sv *server) keep() {
 	if err := sv.save(); err != nil {
 		clog.Log.Errorf("keeping the page's counts in %s: %v", sv.set.state, err)
+	}
+}
+
+// noteFailure lists a video a round failed on, first among the failures, with how often it has failed and why this time.
+func (sv *server) noteFailure(what, video string, err error) {
+	why := err.Error()
+	if len(why) > 400 {
+		why = strings.ToValidUTF8(why[:400], "") + "…"
+	}
+
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+
+	now := time.Now()
+	f := pageFailure{What: what, Video: video, Err: why, Times: 1, First: now, Last: now}
+	same := func(o pageFailure) bool { return o.What == what && o.Video == video }
+	if i := slices.IndexFunc(sv.state.Failures, same); i >= 0 {
+		f.First, f.Times = sv.state.Failures[i].First, sv.state.Failures[i].Times+1
+	}
+	others := slices.DeleteFunc(slices.Clone(sv.state.Failures), same)
+	sv.state.Failures = append([]pageFailure{f}, others[:min(len(others), keptFailures-1)]...)
+}
+
+// noteMade drops a video a round made from the failures.
+func (sv *server) noteMade(what, video string) {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+
+	same := func(o pageFailure) bool { return o.What == what && o.Video == video }
+	if slices.ContainsFunc(sv.state.Failures, same) {
+		sv.state.Failures = slices.DeleteFunc(slices.Clone(sv.state.Failures), same)
 	}
 }
 
@@ -507,6 +649,7 @@ var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{
 
 		return t.Local().Format("Mon 2 Jan 15:04")
 	},
+	"date": func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
 	"took": func(a, b time.Time) string { return verify.Length(b.Sub(a)) },
 	"ago":  func(t time.Time) string { return verify.Length(time.Since(t)) },
 }).Parse(pageHTML))
@@ -522,19 +665,140 @@ func (sv *server) routes() http.Handler {
 
 // pageData is what the page is written from.
 type pageData struct {
-	Version  string
-	Now      string
-	Since    time.Time
-	Ended    int
-	Total    int
-	Failed   int
-	Waiting  bool
-	Every    string
-	Failures bool
-	NextCopy time.Time
-	Next     time.Time
-	State    pageState
-	Changes  []change
+	Version    string
+	Every      string
+	FailedOnly bool
+	// Thumbnails and BIFs are what each loop is doing.
+	Thumbnails, BIFs pageNow
+	State            pageState
+	Pace             pagePace
+	Chart            *pageChart
+	// Failed is the latest failures, of Failing in all.
+	Failed  []pageFailure
+	Failing int
+	Changes []change
+}
+
+// pagePace is how fast the thumbnails are made, and about when Jellyfin will have them all.
+type pagePace struct {
+	// PerHour is how many sets ebb made an hour in its rounds of the last day.
+	PerHour int
+	// Fall is how many fewer videos were waiting each day over the last Days days. Done is when none will be at that pace, or at ebb's alone when
+	// the count has not been kept for two days or has not fallen.
+	Fall, Days int
+	Done       time.Time
+}
+
+// pace is how fast the thumbnails are made, from the rounds and the daily counts.
+func pace(s pageState, now time.Time) pagePace {
+	var p pagePace
+	var made int
+	var took time.Duration
+	for _, r := range s.Rounds {
+		if r.What == roundThumbnails && now.Sub(r.Began) < 24*time.Hour {
+			made, took = made+r.Made, took+r.Ended.Sub(r.Began)
+		}
+	}
+	if took >= time.Minute {
+		p.PerHour = int(float64(made) / took.Hours())
+	}
+
+	// Jellyfin makes them too, and new videos come in, so how fast the count falls says best when it will be done
+	if n := len(s.History); n > 2 {
+		first, last := s.History[max(0, n-8)], s.History[n-1]
+		a, errA := time.Parse(time.DateOnly, first.Day)
+		b, errB := time.Parse(time.DateOnly, last.Day)
+		if days := int(b.Sub(a).Hours()/24 + 0.5); errA == nil && errB == nil && days >= 2 && first.Waiting > last.Waiting {
+			p.Days, p.Fall = days, (first.Waiting-last.Waiting)/days
+		}
+	}
+
+	switch {
+	case s.Waiting == 0:
+	case p.Fall > 0:
+		p.Done = now.Add(time.Duration(float64(s.Waiting) / float64(p.Fall) * float64(24*time.Hour)))
+	case p.PerHour > 0:
+		p.Done = now.Add(time.Duration(float64(s.Waiting) / float64(p.PerHour) * float64(time.Hour)))
+	}
+
+	return p
+}
+
+// pageChart is the daily counts drawn as a line from Bottom to Top, in a box chartWidth by chartHeight that the page stretches to fit.
+type pageChart struct {
+	Line        string
+	DotX, DotY  string
+	Bottom, Top int
+	First, Last string
+	Points      []chartPoint
+}
+
+// chartPoint is a day's count, and the strip of the chart that shows it when pointed at.
+type chartPoint struct {
+	X, W    string
+	Day     string
+	Waiting int
+}
+
+// The chart's box, and how far in from its edges the line keeps.
+const (
+	chartWidth  = 1000.0
+	chartHeight = 160.0
+	chartPad    = 8.0
+)
+
+// chart draws the daily counts between round numbers either side of them, so a fall of a few thousand in hundreds of thousands shows; none until
+// there are two days.
+func chart(history []pagePoint) *pageChart {
+	if len(history) < 2 {
+		return nil
+	}
+
+	least, most := history[0].Waiting, history[0].Waiting
+	for _, p := range history {
+		least, most = min(least, p.Waiting), max(most, p.Waiting)
+	}
+	c := &pageChart{First: dayOf(history[0].Day), Last: dayOf(history[len(history)-1].Day)}
+	c.Bottom, c.Top = scale(least, most)
+	step := (chartWidth - 2*chartPad) / float64(len(history)-1)
+	x := func(i int) float64 { return chartPad + float64(i)*step }
+	y := func(n int) float64 {
+		return chartPad + (chartHeight-2*chartPad)*(1-float64(n-c.Bottom)/float64(c.Top-c.Bottom))
+	}
+
+	var line strings.Builder
+	for i, p := range history {
+		fmt.Fprintf(&line, "%s%.1f,%.1f", map[bool]string{true: "M", false: " L"}[i == 0], x(i), y(p.Waiting))
+		c.Points = append(c.Points, chartPoint{X: fmt.Sprintf("%.1f", x(i)-step/2), W: fmt.Sprintf("%.1f", step), Day: dayOf(p.Day), Waiting: p.Waiting})
+	}
+	c.Line = line.String()
+	c.DotX, c.DotY = fmt.Sprintf("%.1f", x(len(history)-1)), fmt.Sprintf("%.1f", y(history[len(history)-1].Waiting))
+
+	return c
+}
+
+// scale is the round numbers either side of the counts, to the power of ten below how far apart they are: 239,438 to 252,000 is 230,000 to 260,000.
+func scale(least, most int) (bottom, top int) {
+	p := 1
+	for p*10 <= most-least {
+		p *= 10
+	}
+	bottom, top = least/p*p, (most+p-1)/p*p
+	if top == bottom {
+		top += p
+	}
+
+	return bottom, top
+}
+
+// dayOf is a day kept as 2006-01-02, as the page says it.
+func dayOf(day string) string {
+	t, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return day
+	}
+
+	return t.Format("2 Jan")
 }
 
 // change is a line of the record: when, what was done, to which file, and why.
@@ -545,16 +809,17 @@ type change struct {
 
 // page writes the page as things stand.
 func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
-	d := pageData{Version: versionString(), Every: everyWords(sv.set.every), Failures: sv.set.failedOnly}
+	d := pageData{Version: versionString(), Every: everyWords(sv.set.every), FailedOnly: sv.set.failedOnly}
 
-	sv.live.mu.Lock()
-	d.Now, d.Since, d.Ended, d.Total, d.Failed = sv.live.what, sv.live.since, sv.live.ended, sv.live.total, sv.live.failed
-	sv.live.mu.Unlock()
-	d.Waiting = d.Now == "waiting"
-
+	// what the rounds change is changed in a copy, so the state's lists can be read here once let go
 	sv.mu.Lock()
-	d.State, d.NextCopy, d.Next = sv.state, sv.nextCopy, sv.nextCheck
+	d.State = sv.state
+	next, nextCopy := sv.nextCheck, sv.nextCopy
 	sv.mu.Unlock()
+	d.Thumbnails, d.BIFs = sv.making.now("Thumbnails", next), sv.copying.now("BIFs", nextCopy)
+
+	d.Pace, d.Chart = pace(d.State, time.Now()), chart(d.State.History)
+	d.Failed, d.Failing = d.State.Failures[:min(len(d.State.Failures), shownFailures)], len(d.State.Failures)
 	d.Changes = latestChanges(home(sv.f.Record), shownChanges)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

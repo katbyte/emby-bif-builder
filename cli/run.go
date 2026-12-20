@@ -236,6 +236,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 			ended++
 			t.failed++
 			liveOf(ctx).count(ended, len(doing), t.failed)
+			liveOf(ctx).fail(s.Video.Path, err)
 			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(s.Video.Local)), paint(bad, err.Error()), where(s, s.Target))
 
 			return nil
@@ -254,6 +255,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 		defer func() { liveOf(ctx).count(ended, len(doing), t.failed) }()
 		if len(changes) == 0 {
 			t.failed++
+			liveOf(ctx).fail(s.Video.Path, err)
 			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()), where(s, target))
 
 			return nil
@@ -275,8 +277,12 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 		// the BIF went in, and what then failed was removing one it replaces
 		if err != nil {
 			t.failed++
+			liveOf(ctx).fail(s.Video.Path, err)
 			cout.Errorf("%s %s %s: %s\n", under, verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()))
+
+			return nil
 		}
+		liveOf(ctx).made(s.Video.Path)
 
 		return nil
 	})

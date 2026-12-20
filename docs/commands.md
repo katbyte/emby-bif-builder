@@ -109,9 +109,9 @@ With Jellyfin's own ffmpeg, from `make get-ffmpeg`, the sheets are Jellyfin's by
 
 Runs until stopped, as a [container](container.md) does. Every hour it makes the thumbnails Jellyfin's log says it failed on, as `trickplay` does, then the rest Jellyfin has yet to make until the hour is up. `--failed-only` makes only the failures.
 
-Once a day it first runs `copy --upgrade`, so Emby's BIFs become Jellyfin's 640-wide thumbnails. `--every week` makes that weekly; `3d`, `2w` and `12h` work too.
+Alongside, once a day, it runs `copy --upgrade`, so Emby's BIFs become Jellyfin's 640-wide thumbnails. `--every week` makes that weekly; `3d`, `2w` and `12h` work too.
 
-A web page on port 9097 (`--listen`) shows what it is doing, each library's videos, BIFs and thumbnails, what is missing or could be wider, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
+A web page on port 9097 (`--listen`) shows what each is doing, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
 
 ## lookup
 

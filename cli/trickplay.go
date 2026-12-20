@@ -390,6 +390,7 @@ func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit 
 				}
 				t.failed++
 				liveOf(ctx).count(ended, total, t.failed)
+				liveOf(ctx).fail(v.Path, err)
 				cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(v.Path)), paint(bad, err.Error()), from)
 				t.mu.Unlock()
 
@@ -398,6 +399,7 @@ func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit 
 
 			t.made++
 			liveOf(ctx).count(ended, total, t.failed)
+			liveOf(ctx).made(v.Path)
 			left := time.Duration(float64(time.Since(begun)) / float64(ended) * float64(total-ended))
 			var said strings.Builder
 			for _, i := range made {

@@ -57,6 +57,20 @@
   td.why { white-space:normal; color:var(--dim); font-size:13px; min-width:30ch; text-align:left; }
   td.why.bad { color:var(--bad); }
 
+  /* the backlog: one line, the scale beside it, and each day named when pointed at */
+  .chart { display:grid; grid-template-columns:auto 1fr; grid-template-rows:140px auto; column-gap:8px;
+           background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 18px 10px; }
+  .chart .axis { display:flex; flex-direction:column; justify-content:space-between; text-align:right;
+                 color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+  .chart svg { width:100%; height:140px; display:block; }
+  .chart .days { grid-column:2; display:flex; justify-content:space-between; color:var(--dim); font-size:12px; padding-top:4px; }
+  .chart .grid { stroke:var(--line); stroke-width:1; stroke-dasharray:4 4; vector-effect:non-scaling-stroke; }
+  .chart .line { fill:none; stroke:var(--accent); stroke-width:2; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+  .chart .dot { stroke:var(--accent); stroke-width:9; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+  .chart .hit { fill:transparent; }
+  .chart .hit:hover { fill:var(--ink); opacity:.08; }
+  .ink { color:var(--ink); font-weight:600; }
+
   .ok { color:var(--ok); font-weight:600; }
   .mid { color:var(--mid); font-weight:600; }
   .bad { color:var(--bad); font-weight:600; }
@@ -81,16 +95,9 @@
   <div class="cards">
     <div class="card">
       <h2>Now</h2>
-      {{ if .Waiting }}
-      <p class="big">Waiting</p>
-      <p>Jellyfin's log is read again {{ when .Next }}</p>
-      {{ else if .Now }}
-      <p class="big">{{ .Now }}</p>
-      <p>{{ if .Total }}<span class="ok">{{ number .Ended }}</span> of {{ number .Total }} done{{ if .Failed }}, <span class="bad">{{ number .Failed }} failed</span>{{ end }} · {{ end }}for {{ ago .Since }}</p>
-      {{ else }}
-      <p class="big">Starting</p>
-      {{ end }}
-      <p>making {{ if .Failures }}only the thumbnails Jellyfin failed on{{ else }}the thumbnails Jellyfin failed on, then the rest it has yet to make{{ end }}, from each hour</p>
+      {{ template "now" .Thumbnails }}
+      {{ template "now" .BIFs }}
+      <p>thumbnails each hour, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}; BIFs every {{ .Every }}, alongside</p>
     </div>
 
     <div class="card">
@@ -116,7 +123,7 @@
       {{ else }}
       <p class="big">Not counted yet</p>
       {{ end }}
-      <p>upgraded from Jellyfin's thumbnails {{ when .State.LastCopy }}; next {{ when .NextCopy }}, every {{ .Every }}</p>
+      <p>upgraded from Jellyfin's thumbnails {{ when .State.LastCopy }}; next {{ when .BIFs.Next }}, every {{ .Every }}</p>
     </div>
 
     <div class="card">
@@ -128,13 +135,33 @@
       <p class="big">Not counted yet</p>
       {{ end }}
       <p>{{ if .State.Waiting }}Jellyfin has <span class="mid">{{ number .State.Waiting }}</span> more to make, trailers and extras included{{ else }}those with none yet are counted as they are made{{ end }}</p>
+      {{ with .Pace }}{{ if .PerHour }}<p>ebb makes about <span class="ok">{{ number .PerHour }}</span> an hour{{ if not .Done.IsZero }}; all made around <span class="ink">{{ date .Done }}</span>{{ if .Fall }}, as the count falls{{ else }} at that pace{{ end }}{{ end }}</p>{{ end }}{{ end }}
     </div>
   </div>
+
+  {{ with .Chart }}
+  <section>
+    <h2>Backlog</h2>
+    <p class="desc">Videos Jellyfin has no thumbnails of, the last count each day.{{ with $.Pace }}{{ if .Fall }} It fell about {{ number .Fall }} a day over the last {{ .Days }} days, with Jellyfin's own making and new videos counted.{{ end }}{{ end }}</p>
+    <div class="chart">
+      <div class="axis"><span>{{ number .Top }}</span><span>{{ number .Bottom }}</span></div>
+      <svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img" aria-label="videos waiting for thumbnails each day, {{ .First }} to {{ .Last }}">
+        <line class="grid" x1="0" y1="8" x2="1000" y2="8"/>
+        <line class="grid" x1="0" y1="80" x2="1000" y2="80"/>
+        <line class="grid" x1="0" y1="152" x2="1000" y2="152"/>
+        <path class="line" d="{{ .Line }}"/>
+        <path class="dot" d="M{{ .DotX }},{{ .DotY }} h0"/>
+        {{ range .Points }}<rect class="hit" x="{{ .X }}" y="0" width="{{ .W }}" height="160"><title>{{ .Day }}: {{ number .Waiting }} waiting</title></rect>{{ end }}
+      </svg>
+      <div class="days"><span>{{ .First }}</span><span>{{ .Last }}</span></div>
+    </div>
+  </section>
+  {{ end }}
 
   {{ with .State.Counts }}
   <section>
     <h2>Libraries</h2>
-    <p class="desc">Films and episodes as they were once Emby's BIFs were last upgraded. A BIF to copy is for a video with none that Jellyfin has thumbnails of; to upgrade, one narrower than Jellyfin's thumbnails, that cannot be read, or holds too few pictures. Thumbnails at {{ .Size }} are as wide as wanted, or as the video when it is narrower; narrower ones could be made again wider.</p>
+    <p class="desc">Films and episodes, as counted when Emby's BIFs were last upgraded.</p>
     <div class="table">
       <table>
         <tr><th colspan="6"></th><th colspan="4" class="group sep">Emby's BIFs</th><th colspan="4" class="group sep">Jellyfin's thumbnails</th></tr>
@@ -147,6 +174,23 @@
     </div>
   </section>
   {{ end }}
+
+  <section>
+    <h2>Failed</h2>
+    <p class="desc">Videos ebb failed on, one line each, latest first{{ if gt .Failing (len .Failed) }}: {{ len .Failed }} of {{ number .Failing }}{{ end }}. Each is tried again every round, and drops off once made.</p>
+    {{ if .Failed }}
+    <div class="table">
+      <table>
+        <tr><th class="left">video</th><th class="left">what</th><th>times</th><th>first</th><th>latest</th><th class="left">why</th></tr>
+        {{ range .Failed }}
+        <tr><td class="left">{{ .Name }}</td><td class="left">{{ .What }}</td><td class="bad">{{ number .Times }}</td><td>{{ when .First }}</td><td>{{ when .Last }}</td><td class="why bad">{{ .Err }}</td></tr>
+        {{ end }}
+      </table>
+    </div>
+    {{ else }}
+    <p class="desc">None.</p>
+    {{ end }}
+  </section>
 
   <section>
     <h2>Rounds</h2>
@@ -187,6 +231,8 @@
 </main>
 </body>
 </html>
+{{ define "now" }}<p class="big">{{ .Name }}: {{ if .Waiting }}waiting{{ else if .What }}{{ .What }}{{ else }}starting{{ end }}</p>
+<p>{{ if .Waiting }}next {{ when .Next }}{{ else if .What }}{{ if .Total }}<span class="ok">{{ number .Ended }}</span> of {{ number .Total }} done{{ if .Failed }}, <span class="bad">{{ number .Failed }} failed</span>{{ end }} · {{ end }}for {{ ago .Since }}{{ end }}</p>{{ end }}
 {{ define "counts" }}<td>{{ number .Films }}</td><td>{{ number .Shows }}</td><td>{{ number .Episodes }}</td><td>{{ number .Extras }}</td><td class="{{ if .Gone }}bad{{ else }}none{{ end }}">{{ number .Gone }}</td>
 <td class="sep ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td><td class="{{ if .ToCopy }}mid{{ else }}none{{ end }}">{{ number .ToCopy }}</td><td class="{{ if .ToUpgrade }}mid{{ else }}none{{ end }}">{{ number .ToUpgrade }}</td>
 <td class="sep ok">{{ number .JellyfinFound }}</td><td class="ok">{{ number .JellyfinWide }}</td><td class="{{ if .JellyfinNarrow }}mid{{ else }}none{{ end }}">{{ number .JellyfinNarrow }}</td><td class="{{ if .NoThumbnails }}mid{{ else }}none{{ end }}">{{ number .NoThumbnails }}</td>{{ end }}
