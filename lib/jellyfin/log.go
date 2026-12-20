@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -111,4 +112,103 @@ func lineTime(line []byte) time.Time {
 	t, _ := time.Parse(logTime, string(line[:len(logTime)]))
 
 	return t
+}
+
+// The lines of Jellyfin's log that say how its own task making thumbnails went, and when it next runs.
+var (
+	logMakingPath = regexp.MustCompile(`TrickplayManager: Creating trickplay files at \d+ width, for "(.*)" \[ID: `)
+	logTaskEnded  = regexp.MustCompile(`"Generate Trickplay Images" (Completed|Cancelled|Aborted|Failed) after (\d+) minute\(s\) and (\d+) seconds`)
+	logTaskNext   = regexp.MustCompile(`trigger for "Generate Trickplay Images" set to fire at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} [-+]\d\d:\d\d)`)
+)
+
+// quietAfter is how long Jellyfin may be on one video before it is taken to have stopped: a long film takes it a few minutes.
+const quietAfter = time.Hour
+
+// Activity is what Jellyfin's log says of its own making of thumbnails, as of now.
+type Activity struct {
+	// Video is the file Jellyfin is making thumbnails of now, and Since when it began; empty when it is making none.
+	Video string
+	Since time.Time
+	// Hour and Day are how many videos' thumbnails it finished in the last hour and the last day.
+	Hour, Day int
+	// Ended is when its task last ended, How how it ended (Completed, Cancelled, Aborted or Failed) and Took how long it ran.
+	Ended time.Time
+	How   string
+	Took  time.Duration
+	// Next is when its task is next due, when that is still to come.
+	Next time.Time
+}
+
+// Making is whether Jellyfin is making thumbnails now.
+func (a Activity) Making() bool { return a.Video != "" }
+
+// Known is whether the log said anything of its making of thumbnails.
+func (a Activity) Known() bool { return a.Making() || a.Day > 0 || a.How != "" || !a.Next.IsZero() }
+
+// Lately is what Jellyfin's log in dir says of its making of thumbnails as of now, read from its last two files: today's and yesterday's.
+func Lately(dir string, now time.Time) (Activity, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "log_*.log"))
+	if err != nil {
+		return Activity{}, err
+	}
+	if len(files) == 0 {
+		if _, err := os.Stat(dir); err != nil {
+			return Activity{}, err
+		}
+	}
+	slices.Sort(files)
+
+	var a Activity
+	for _, path := range files[max(0, len(files)-2):] {
+		if err := eachLine(path, func(line []byte) { noteLine(&a, line, now) }); err != nil {
+			return Activity{}, err
+		}
+	}
+	if a.Video != "" && now.Sub(a.Since) > quietAfter {
+		a.Video, a.Since = "", time.Time{}
+	}
+	if !a.Next.After(now) {
+		a.Next = time.Time{}
+	}
+
+	return a, nil
+}
+
+// noteLine notes in a what one line of the log says.
+func noteLine(a *Activity, line []byte, now time.Time) {
+	switch {
+	case bytes.Contains(line, logManager):
+		switch {
+		case bytes.Contains(line, logFinished):
+			a.Video, a.Since = "", time.Time{}
+			if at := lineTime(line); now.Sub(at) <= 24*time.Hour {
+				a.Day++
+				if now.Sub(at) <= time.Hour {
+					a.Hour++
+				}
+			}
+		case bytes.Contains(line, logFailed):
+			a.Video, a.Since = "", time.Time{}
+		default:
+			if m := logMakingPath.FindSubmatch(line); m != nil {
+				a.Video, a.Since = string(m[1]), lineTime(line)
+			}
+		}
+	case bytes.Contains(line, []byte(`"Generate Trickplay Images"`)):
+		if m := logTaskEnded.FindSubmatch(line); m != nil {
+			// Jellyfin says a task it cancelled was aborted too, a moment later: the first says how it ended
+			at := lineTime(line)
+			if at.Sub(a.Ended) > time.Minute {
+				minutes, _ := strconv.Atoi(string(m[2]))
+				seconds, _ := strconv.Atoi(string(m[3]))
+				a.Ended, a.How, a.Took = at, string(m[1]), time.Duration(minutes)*time.Minute+time.Duration(seconds)*time.Second
+			}
+			a.Video, a.Since = "", time.Time{}
+		}
+		if m := logTaskNext.FindSubmatch(line); m != nil {
+			if at, err := time.Parse("2006-01-02 15:04:05.000 -07:00", string(m[1])); err == nil {
+				a.Next = at
+			}
+		}
+	}
 }

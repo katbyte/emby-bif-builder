@@ -120,12 +120,13 @@ func TestServeWithNothingCounted(t *testing.T) {
 
 	// what Jellyfin has shows as soon as it is read, and the cards still to be counted say how far the count has got
 	sv.state.Jellyfin = &pageJellyfin{Videos: 47900, Widths: []pageCount{{"640", 38000, true, 0}, {"320", 9900, false, 0}}}
+	sv.activity, sv.activityRead = jellyfin.Activity{Video: "/mnt/video/tv/Now.mkv", Since: time.Now().Add(-2 * time.Minute), Hour: 64, Day: 929, Ended: time.Now().Add(-time.Hour), How: "Cancelled", Took: 259 * time.Minute}, time.Now()
 	sv.copying.start("reading the videos' folders")
 	sv.copying.count(5099, 70584, 0)
 	page = httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584"} {
+	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584", "Jellyfin is making <span class=\"ink\">Now.mkv</span>", "<span class=\"ok\">64</span> in the last hour, 929 in the last day", "cancelled after 4h 19m"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -252,7 +253,7 @@ func TestTheBacklogsPace(t *testing.T) {
 		{What: roundThumbnails, Began: now.Add(-3 * time.Hour), Ended: now.Add(-150 * time.Minute), Made: 100},
 		{What: roundThumbnails, Began: now.Add(-48 * time.Hour), Ended: now.Add(-47 * time.Hour), Made: 9000},
 	}}
-	if p := pace(s, now); p.PerHour != 200 || p.Fall != 0 || !p.Done.Equal(now.Add(12*time.Hour)) {
+	if p := pace(s, now, 0, 0); p.PerHour != 200 || p.Fall != 0 || !p.Done.Equal(now.Add(12*time.Hour)) {
 		t.Errorf("the pace is %+v, want 200 an hour and done in 12 hours", p)
 	}
 
@@ -261,7 +262,7 @@ func TestTheBacklogsPace(t *testing.T) {
 	for i := range 8 {
 		s.History = append(s.History, pagePoint{Day: now.AddDate(0, 0, i-7).Format(time.DateOnly), Waiting: 4500 - 300*i})
 	}
-	if p := pace(s, now); p.Fall != 300 || p.Days != 7 || !p.Done.Equal(now.Add(8*24*time.Hour)) {
+	if p := pace(s, now, 0, 0); p.Fall != 300 || p.Days != 7 || !p.Done.Equal(now.Add(8*24*time.Hour)) {
 		t.Errorf("the pace is %+v, want 300 a day over 7 days, done in 8", p)
 	}
 
@@ -425,9 +426,14 @@ func TestTheCountsComeFirst(t *testing.T) {
 	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
 
 	var given []*tallies
-	_, last, err := copyBIFs(t.Context(), GetFlags(), io.Discard, copyRun{upgrade: true, count: true, sets: true, counted: func(c *tallies) { given = append(given, c) }})
+	watched := &live{}
+	_, last, err := copyBIFs(withLive(t.Context(), watched), GetFlags(), io.Discard, copyRun{upgrade: true, count: true, sets: true, counted: func(c *tallies) { given = append(given, c) }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// the read once the BIFs are upgraded is named as a count again, not as the round starting over
+	if watched.what != "counting again, reading the BIFs" {
+		t.Errorf("the round ended on %q, want the BIFs read as counting again", watched.what)
 	}
 	// once as soon as the folders are read, and again once Jellyfin's sets are checked
 	if len(given) != 2 || given[0].sets != 0 || given[1].sets == 0 {
@@ -522,5 +528,42 @@ func TestTheRareWidthsAreFolded(t *testing.T) {
 	// one more than are named is shown as it is, not as one other width
 	if got := sv.widths(map[string]int{"640": 9, "320": 5, "512": 4, "544": 3, "638": 1}); len(got) != 5 || got[4].Others != 0 {
 		t.Errorf("five widths are %+v, want each named", got)
+	}
+}
+
+// The time left on each step comes from its pace lately, counting the part done of each video being made, so it moves as they go.
+func TestTheTimeLeft(t *testing.T) {
+	l := &live{}
+	l.start("making")
+	l.since = time.Now().Add(-30 * time.Minute)
+	l.count(5, 105, 0)
+	u := l.begin("/v/a.mkv", 100)
+	u.set(50)
+
+	// 5.5 done in half an hour is 11 an hour, and the 99.5 left take about 9 hours
+	n := l.now("Thumbnails", time.Time{})
+	if n.PerHour < 10.9 || n.PerHour > 11.1 || n.Left < 9*time.Hour || n.Left > 9*time.Hour+5*time.Minute {
+		t.Errorf("%.2f an hour with %s left, want 11 an hour and about 9 hours left", n.PerHour, n.Left)
+	}
+
+	// a step only just begun has no pace yet
+	l.start("reading the BIFs")
+	if n := l.now("BIFs", time.Time{}); n.PerHour != 0 || n.Left != 0 {
+		t.Errorf("a step just begun has %.2f an hour and %s left, want none", n.PerHour, n.Left)
+	}
+
+	for d, want := range map[time.Duration]string{20 * time.Second: "a minute", 40 * time.Minute: "40 minutes", 30 * time.Hour: "30 hours", 9 * 24 * time.Hour: "9 days", 275 * 24 * time.Hour: "9 months", 3 * 365 * 24 * time.Hour: "3 years"} {
+		if got := about(d); got != want {
+			t.Errorf("about %s is %q, want %q", d, got, want)
+		}
+	}
+}
+
+// The finish date counts what Jellyfin makes of its own, as well as ebb.
+func TestThePaceCountsJellyfin(t *testing.T) {
+	now := time.Now()
+	p := pace(pageState{Waiting: 1200}, now, 40, 24*60)
+	if p.PerHour != 40 || p.Jellyfin != 60 || !p.Done.Equal(now.Add(12*time.Hour)) {
+		t.Errorf("the pace is %+v, want ebb's 40 and Jellyfin's 60 an hour, done in 12 hours", p)
 	}
 }

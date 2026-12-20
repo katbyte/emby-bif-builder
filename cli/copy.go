@@ -179,7 +179,7 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 	}
 	liveOf(ctx).start("counting what there is now")
 	if !r.dry && changed > 0 {
-		if inv, err = f.take(ctx, s, out); err != nil {
+		if inv, err = f.take(withSteps(ctx, "counting again, "), s, out); err != nil {
 			return t, nil, err
 		}
 	}

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The page says how long each step has left,** and what Jellyfin is making itself, which now counts toward the finish date.
+
 ## 0.3.3 (2026-12-19)
 
 - **The page fills its cards minutes after a start, not fifteen,** and a card still counting says how far it has got.

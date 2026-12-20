@@ -74,6 +74,55 @@ func TestJellyfinsFailures(t *testing.T) {
 	}
 }
 
+// Jellyfin's log says what it is making now, how many it finished lately, how its task last ended and when it next runs.
+func TestWhatJellyfinIsDoing(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ended = `[%s -07:00] [INF] [71] Emby.Server.Implementations.ScheduledTasks.TaskManager: "Generate Trickplay Images" %s after %d minute(s) and %d seconds`
+		next  = `[%s -07:00] [INF] [10] Emby.Server.Implementations.ScheduledTasks.TaskManager: Daily trigger for "Generate Trickplay Images" set to fire at %s -07:00, which is 05:07:42.4882784 from now.`
+		id    = "9047bba5-239c-a3f0-28d9-2a7a3562cdfa"
+	)
+	line := func(format string, args ...any) string {
+		return fmt.Sprintf(format, args...) + "\n"
+	}
+
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "log_20261217.log"), line(making, "2026-12-17 10:00:00.000", "Too Old", id)+line(finished, "2026-12-17 10:01:00.000", "Too Old"))
+	write(t, filepath.Join(dir, "log_20261218.log"), line(making, "2026-12-18 23:00:00.000", "Yesterday", id)+line(finished, "2026-12-18 23:03:00.000", "Yesterday"))
+	write(t, filepath.Join(dir, "log_20261219.log"),
+		line(making, "2026-12-19 21:40:00.000", "Last Hour", id)+
+			line(finished, "2026-12-19 21:45:00.000", "Last Hour")+
+			line(making, "2026-12-19 21:50:00.000", "Cut Short", id)+
+			line(ended, "2026-12-19 21:51:29.734", "Cancelled", 259, 19)+
+			line(ended, "2026-12-19 21:51:29.787", "Aborted", 259, 19)+
+			line(next, "2026-12-19 21:52:17.511", "2026-12-20 03:00:00.000")+
+			line(making, "2026-12-19 22:20:00.000", "Now", id))
+
+	now := time.Date(2026, 12, 19, 22, 30, 0, 0, time.FixedZone("", -7*60*60))
+	a, err := jellyfin.Lately(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Making() || a.Video != "/mnt/video/tv/Now.mkv" || a.Since.Format(time.TimeOnly) != "22:20:00" {
+		t.Errorf("making %q since %v, want Now since 22:20", a.Video, a.Since)
+	}
+	if a.Hour != 1 || a.Day != 2 {
+		t.Errorf("finished %d in the hour and %d in the day, want 1 and 2", a.Hour, a.Day)
+	}
+	if a.How != "Cancelled" || a.Took != 259*time.Minute+19*time.Second || a.Ended.Format(time.TimeOnly) != "21:51:29" {
+		t.Errorf("the task ended %s after %s at %v, want Cancelled after 4h19m19s at 21:51:29", a.How, a.Took, a.Ended)
+	}
+	if a.Next.Format(time.DateTime) != "2026-12-20 03:00:00" {
+		t.Errorf("next due %v, want 03:00 the next day", a.Next)
+	}
+
+	// long after, Jellyfin has stopped, and the time it was due is past
+	if a, err = jellyfin.Lately(dir, now.Add(6*time.Hour)); err != nil || a.Making() || !a.Next.IsZero() || a.Hour != 0 {
+		t.Errorf("six hours on it is %+v, %v; want nothing being made and nothing due", a, err)
+	}
+}
+
 // write writes a file of the test's own.
 func write(t *testing.T, path, text string) {
 	t.Helper()

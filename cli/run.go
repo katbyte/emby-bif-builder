@@ -112,7 +112,7 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 		// serve's page follows each step, and how far through it is
 		if e.Step != step {
 			step, started, last = e.Step, time.Now(), time.Now()
-			liveOf(ctx).start(reading[e.Step])
+			liveOf(ctx).start(stepName(ctx, reading[e.Step]))
 		}
 		if !e.Ended {
 			liveOf(ctx).count(e.Done, e.Total, 0)

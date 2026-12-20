@@ -179,6 +179,30 @@ type server struct {
 	state pageState
 	// next is when the next round of each kind is due.
 	nextCopy, nextCheck time.Time
+
+	// activity is what Jellyfin's log said it was doing, read when the page was last drawn, at most once a minute.
+	activityMu   sync.Mutex
+	activity     jellyfin.Activity
+	activityRead time.Time
+}
+
+// jellyfin is what Jellyfin's log says it is doing of its own, read again when the last read is a minute old. A log that cannot be read says
+// nothing: the page goes on without it.
+func (sv *server) jellyfin(now time.Time) jellyfin.Activity {
+	sv.activityMu.Lock()
+	defer sv.activityMu.Unlock()
+
+	if now.Sub(sv.activityRead) < time.Minute || sv.f.JellyfinDB == "" {
+		return sv.activity
+	}
+	sv.activityRead = now
+	a, err := jellyfin.Lately(jellyfin.LogFolder(home(sv.f.JellyfinDB)), now)
+	if err != nil {
+		clog.Log.Debugf("reading Jellyfin's log: %v", err)
+	}
+	sv.activity = a
+
+	return a
 }
 
 // newServer is a server set to run, with nothing done yet.
@@ -195,20 +219,66 @@ type live struct {
 	what                 string
 	since                time.Time
 	ended, total, failed int
-	// work is the videos being made now.
-	work []*underWay
+	// work is the videos being made now, and samples how much was done at moments in the last hour, for the pace.
+	work    []*underWay
+	samples []sample
 
 	// sv is told of each video the run fails on or makes, as kind, so the page lists those still failing.
 	sv   *server
 	kind string
 }
 
-// now is what the loop is doing, as the page says it, with when its next round is due.
+// now is what the loop is doing, as the page says it, with when its next round is due, how many it gets through an hour and how long the rest will
+// take at that pace.
 func (l *live) now(name string, next time.Time) pageNow {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return pageNow{Name: name, What: l.what, Since: l.since, Next: next, Ended: l.ended, Total: l.total, Failed: l.failed}
+	n := pageNow{Name: name, What: l.what, Since: l.since, Next: next, Ended: l.ended, Total: l.total, Failed: l.failed}
+	n.PerHour, n.Left = l.pace(time.Now())
+
+	return n
+}
+
+// sample is how much of a run was done at a moment.
+type sample struct {
+	at   time.Time
+	done float64
+}
+
+// pace is how many of the run's videos are done an hour, over the last hour or the run so far when it is younger, and how long the rest will take
+// at that pace. Each video being made counts for the part of it done, so the pace moves as they go, not only as each ends. It is held, l.mu.
+func (l *live) pace(now time.Time) (perHour float64, left time.Duration) {
+	done := float64(l.ended)
+	for _, u := range l.work {
+		if u.of > 0 {
+			done += min(float64(u.pictures.Load())/float64(u.of), 0.99)
+		}
+	}
+
+	if len(l.samples) == 0 || now.Sub(l.samples[len(l.samples)-1].at) >= 30*time.Second {
+		l.samples = append(l.samples, sample{now, done})
+	}
+	for len(l.samples) > 1 && now.Sub(l.samples[0].at) > time.Hour {
+		l.samples = l.samples[1:]
+	}
+
+	// the page may have gone unread a while, so the last hour's pace is taken only when the samples span enough of it
+	from := sample{at: l.since}
+	if first := l.samples[0]; now.Sub(l.since) > time.Hour && now.Sub(first.at) >= 10*time.Minute {
+		from = first
+	}
+	took := now.Sub(from.at)
+	if took < 10*time.Second || done <= from.done || l.since.IsZero() {
+		return 0, 0
+	}
+
+	perHour = (done - from.done) / took.Hours()
+	if rest := float64(l.total) - done; rest > 0 {
+		left = time.Duration(rest / perHour * float64(time.Hour))
+	}
+
+	return perHour, left
 }
 
 // fail notes a video the run failed on, for the page to list.
@@ -235,7 +305,7 @@ func (l *live) start(what string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	l.what, l.since, l.ended, l.total, l.failed = what, time.Now(), 0, 0, 0
+	l.what, l.since, l.ended, l.total, l.failed, l.samples = what, time.Now(), 0, 0, 0, nil
 }
 
 // count says how many of the run's videos are done, of how many, and how many of them failed.
@@ -366,6 +436,9 @@ type pageNow struct {
 	Name, What           string
 	Since, Next          time.Time
 	Ended, Total, Failed int
+	// PerHour is how many it gets through an hour lately, and Left about how long the rest will take at that pace: 0 until there is a pace.
+	PerHour float64
+	Left    time.Duration
 }
 
 // Waiting is whether the loop is waiting for its next round.
@@ -948,6 +1021,23 @@ func withLive(ctx context.Context, l *live) context.Context {
 	return context.WithValue(ctx, liveKey{}, l)
 }
 
+type stepsKey struct{}
+
+// withSteps has the steps of reading the videos named as part of a larger one, "counting again, ", so the page does not show a second read as a
+// first.
+func withSteps(ctx context.Context, lead string) context.Context {
+	return context.WithValue(ctx, stepsKey{}, lead)
+}
+
+// stepName is what the page calls a step of reading the videos.
+func stepName(ctx context.Context, step string) string {
+	if lead, ok := ctx.Value(stepsKey{}).(string); ok {
+		return lead + step
+	}
+
+	return step
+}
+
 // liveOf is the live count a run is to keep, nil when nothing is watching.
 func liveOf(ctx context.Context) *live {
 	if l, ok := ctx.Value(liveKey{}).(*live); ok {
@@ -970,10 +1060,39 @@ var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{
 
 		return t.Local().Format("Mon 2 Jan 15:04")
 	},
-	"date": func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
-	"took": func(a, b time.Time) string { return verify.Length(b.Sub(a)) },
-	"ago":  func(t time.Time) string { return verify.Length(time.Since(t)) },
+	"date":   func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
+	"took":   func(a, b time.Time) string { return verify.Length(b.Sub(a)) },
+	"ago":    func(t time.Time) string { return verify.Length(time.Since(t)) },
+	"length": verify.Length,
+	"about":  about,
+	"name":   filepath.Base,
+	"lower":  strings.ToLower,
 }).Parse(pageHTML))
+
+// about is roughly how long something will take, as the page gives it: "40 minutes", "6 hours", "9 months".
+func about(d time.Duration) string {
+	const (
+		day   = 24 * time.Hour
+		month = 30 * day
+		year  = 365 * day
+	)
+	in := func(unit time.Duration, one, many string) string { return plural(int((d+unit/2)/unit), one, many) }
+
+	switch {
+	case d < time.Minute:
+		return "a minute"
+	case d < time.Hour:
+		return in(time.Minute, "minute", "minutes")
+	case d < 2*day:
+		return in(time.Hour, "hour", "hours")
+	case d < 2*month:
+		return in(day, "day", "days")
+	case d < 2*year:
+		return in(month, "month", "months")
+	default:
+		return in(year, "year", "years")
+	}
+}
 
 // routes is the page, and a line saying it is up for a container's health check.
 func (sv *server) routes() http.Handler {
@@ -989,8 +1108,9 @@ type pageData struct {
 	Version    string
 	Every      string
 	FailedOnly bool
-	// Thumbnails and BIFs are what each loop is doing.
+	// Thumbnails and BIFs are what each loop is doing, and Jellyfin what Jellyfin is doing of its own.
 	Thumbnails, BIFs pageNow
+	Jellyfin         jellyfin.Activity
 	State            pageState
 	Pace             pagePace
 	Chart            *pageChart
@@ -1006,26 +1126,29 @@ type pageData struct {
 
 // pagePace is how fast the thumbnails are made, and about when Jellyfin will have them all.
 type pagePace struct {
-	// PerHour is how many sets ebb made an hour in its rounds of the last day.
-	PerHour int
-	// Fall is how many fewer videos were waiting each day over the last Days days. Done is when none will be at that pace, or at ebb's alone when
-	// the count has not been kept for two days or has not fallen.
+	// PerHour is how many ebb makes an hour lately, and Jellyfin how many Jellyfin made an hour over the last day, as its log says.
+	PerHour, Jellyfin int
+	// Fall is how many fewer videos were waiting each day over the last Days days. Done is when none will be at that pace, or at ebb's and
+	// Jellyfin's together when the count has not been kept for two days or has not fallen.
 	Fall, Days int
 	Done       time.Time
 }
 
-// pace is how fast the thumbnails are made, from the rounds and the daily counts.
-func pace(s pageState, now time.Time) pagePace {
-	var p pagePace
-	var made int
-	var took time.Duration
-	for _, r := range s.Rounds {
-		if r.What == roundThumbnails && !r.Stopped && now.Sub(r.Began) < 24*time.Hour {
-			made, took = made+r.Made, took+r.Ended.Sub(r.Began)
+// pace is how fast the thumbnails are made, from ebb's pace now, or its rounds of the last day when it has none yet, Jellyfin's over the last day,
+// and the daily counts.
+func pace(s pageState, now time.Time, ebb float64, jellyfinDay int) pagePace {
+	p := pagePace{PerHour: int(ebb + 0.5), Jellyfin: (jellyfinDay + 12) / 24}
+	if p.PerHour == 0 {
+		var made int
+		var took time.Duration
+		for _, r := range s.Rounds {
+			if r.What == roundThumbnails && !r.Stopped && now.Sub(r.Began) < 24*time.Hour {
+				made, took = made+r.Made, took+r.Ended.Sub(r.Began)
+			}
 		}
-	}
-	if took >= time.Minute {
-		p.PerHour = int(float64(made) / took.Hours())
+		if took >= time.Minute {
+			p.PerHour = int(float64(made) / took.Hours())
+		}
 	}
 
 	// Jellyfin makes them too, and new videos come in, so how fast the count falls says best when it will be done
@@ -1042,8 +1165,8 @@ func pace(s pageState, now time.Time) pagePace {
 	case s.Waiting == 0:
 	case p.Fall > 0:
 		p.Done = now.Add(time.Duration(float64(s.Waiting) / float64(p.Fall) * float64(24*time.Hour)))
-	case p.PerHour > 0:
-		p.Done = now.Add(time.Duration(float64(s.Waiting) / float64(p.PerHour) * float64(time.Hour)))
+	case p.PerHour+p.Jellyfin > 0:
+		p.Done = now.Add(time.Duration(float64(s.Waiting) / float64(p.PerHour+p.Jellyfin) * float64(time.Hour)))
 	}
 
 	return p
@@ -1144,7 +1267,12 @@ func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
 	d.Thumbnails, d.BIFs = sv.making.now("Thumbnails", next), sv.copying.now("BIFs", nextCopy)
 	d.Working, d.Stall = sv.making.underWay(), plural(int(stallAfter/time.Minute), "minute", "minutes")
 
-	d.Pace, d.Chart = pace(d.State, time.Now()), chart(d.State.History)
+	d.Jellyfin = sv.jellyfin(time.Now())
+	d.Pace, d.Chart = pace(d.State, time.Now(), d.Thumbnails.PerHour, d.Jellyfin.Day), chart(d.State.History)
+	// Jellyfin makes them too, so the thumbnails are done when the count says, not at ebb's pace alone
+	if !d.Pace.Done.IsZero() && d.Thumbnails.Left > 0 {
+		d.Thumbnails.Left = time.Until(d.Pace.Done)
+	}
 	d.Failed, d.Failing = d.State.Failures[:min(len(d.State.Failures), shownFailures)], len(d.State.Failures)
 	if c := d.State.Counts; c != nil {
 		d.BadSets = c.Bad[:min(len(c.Bad), shownBadSets)]
