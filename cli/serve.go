@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"html/template"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,10 +22,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/katbyte/emby-bif-builder/lib/emby"
 	"github.com/katbyte/emby-bif-builder/lib/jellyfin"
 	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/verify"
 	"github.com/katbyte/go-kt/clog"
+	"github.com/katbyte/go-kt/version"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -48,9 +52,9 @@ var checkEvery = time.Hour
 
 // What a loop is doing between rounds, and the kinds of video a round fails on, as the page says them.
 const (
-	waiting          = "waiting"
-	failedThumbnails = "thumbnails"
-	failedBIF        = "BIF"
+	waiting         = "waiting"
+	failedTrickplay = "trickplay"
+	failedBIF       = "BIF"
 )
 
 // serveEnvNames binds each of serve's own settings to its environment variable, as envNames does the settings every command shares.
@@ -76,10 +80,12 @@ thumbnails. First it checks every set of Jellyfin's thumbnails for missing sheet
 thumbnails well short of the video or past it, and cuts no BIF from those in place of one a
 video has.
 
-A web page on --listen shows what each is doing, each video being made, each library's videos,
-BIFs and thumbnails, the backlog by day and about when it will be done, the videos that
-failed, the incomplete thumbnails, each round and the latest changes. The counts and rounds
-are kept in --state, so a restart shows them again and keeps to the schedule.`,
+A web page on --listen shows what each is doing, with a button for each that opens what it
+prints and can start one that is waiting, each video being made, what Emby and Jellyfin are
+making themselves, each library's videos, BIFs and trickplays, the backlog by day and about
+when it will be done, the videos that failed, the incomplete trickplays, each round and the
+latest changes. The counts and rounds are kept in --state, so a restart shows them again and
+keeps to the schedule.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -180,35 +186,60 @@ type server struct {
 	// next is when the next round of each kind is due.
 	nextCopy, nextCheck time.Time
 
-	// activity is what Jellyfin's log said it was doing, read when the page was last drawn, at most once a minute.
+	// activity is what Jellyfin's log said it was doing, read when the page was last drawn, at most once a minute, and embyActivity what Emby's
+	// said, read by embyLog.
 	activityMu   sync.Mutex
 	activity     jellyfin.Activity
+	embyActivity emby.Activity
+	embyLog      *emby.Log
 	activityRead time.Time
+
+	// unfound is the sets ebb made of videos Jellyfin had none of, by item ID, that Jellyfin has yet to find, as read from the record up to
+	// recordRead. fresh is how many such sets have been made since serve began, films and episodes among them in freshFilms, and freshAt and
+	// freshFilmsAt what they were when the waiting videos were last counted, under mu.
+	unfound               map[string]bool
+	recordRead            int64
+	fresh, freshFilms     atomic.Int64
+	freshAt, freshFilmsAt int64
 }
 
-// jellyfin is what Jellyfin's log says it is doing of its own, read again when the last read is a minute old. A log that cannot be read says
-// nothing: the page goes on without it.
-func (sv *server) jellyfin(now time.Time) jellyfin.Activity {
+// servers is what Emby's and Jellyfin's logs say each is doing of its own, read again when the last read is a minute old. A log that cannot be
+// read says nothing: the page goes on without it.
+func (sv *server) servers(now time.Time) (embyNow emby.Activity, jellyfinNow jellyfin.Activity) {
 	sv.activityMu.Lock()
 	defer sv.activityMu.Unlock()
 
-	if now.Sub(sv.activityRead) < time.Minute || sv.f.JellyfinDB == "" {
-		return sv.activity
+	if now.Sub(sv.activityRead) < time.Minute {
+		return sv.embyActivity, sv.activity
 	}
 	sv.activityRead = now
-	a, err := jellyfin.Lately(jellyfin.LogFolder(home(sv.f.JellyfinDB)), now)
-	if err != nil {
-		clog.Log.Debugf("reading Jellyfin's log: %v", err)
-	}
-	sv.activity = a
 
-	return a
+	if sv.f.JellyfinDB != "" {
+		a, err := jellyfin.Lately(jellyfin.LogFolder(home(sv.f.JellyfinDB)), now)
+		if err != nil {
+			clog.Log.Debugf("reading Jellyfin's log: %v", err)
+		}
+		sv.activity = a
+	}
+	if sv.f.EmbyDB != "" {
+		if sv.embyLog == nil {
+			sv.embyLog = emby.NewLog(emby.LogFolder(home(sv.f.EmbyDB)))
+		}
+		a, err := sv.embyLog.Lately(now)
+		if err != nil {
+			clog.Log.Debugf("reading Emby's log: %v", err)
+		}
+		sv.embyActivity = a
+	}
+
+	return sv.embyActivity, sv.activity
 }
 
 // newServer is a server set to run, with nothing done yet.
 func newServer(f *FlagData, set serving) *server {
-	sv := &server{f: f, set: set}
-	sv.making, sv.copying = &live{sv: sv, kind: failedThumbnails}, &live{sv: sv, kind: failedBIF}
+	sv := &server{f: f, set: set, unfound: map[string]bool{}}
+	sv.making = &live{sv: sv, kind: failedTrickplay, log: &output{}, wake: make(chan struct{}, 1)}
+	sv.copying = &live{sv: sv, kind: failedBIF, log: &output{}, wake: make(chan struct{}, 1)}
 
 	return sv
 }
@@ -226,6 +257,9 @@ type live struct {
 	// sv is told of each video the run fails on or makes, as kind, so the page lists those still failing.
 	sv   *server
 	kind string
+	// log is what the loop's runs have printed lately, for the page's window on the task, and wake starts its next round now, from the page.
+	log  *output
+	wake chan struct{}
 }
 
 // now is what the loop is doing, as the page says it, with when its next round is due, how many it gets through an hour and how long the rest will
@@ -297,6 +331,17 @@ func (l *live) made(video string) {
 	l.sv.noteMade(l.kind, video)
 }
 
+// fresh notes a set made of a video Jellyfin had none of, a film or episode or not, which Jellyfin's database counts only once Jellyfin finds it.
+func (l *live) fresh(film bool) {
+	if l == nil || l.sv == nil {
+		return
+	}
+	l.sv.fresh.Add(1)
+	if film {
+		l.sv.freshFilms.Add(1)
+	}
+}
+
 // start says a new run has begun.
 func (l *live) start(what string) {
 	if l == nil {
@@ -306,6 +351,29 @@ func (l *live) start(what string) {
 	defer l.mu.Unlock()
 
 	l.what, l.since, l.ended, l.total, l.failed, l.samples = what, time.Now(), 0, 0, 0, nil
+	// a round is under way, so a click to start one that came as it began is spent
+	if what != waiting {
+		select {
+		case <-l.wake:
+		default:
+		}
+	}
+}
+
+// runNow starts the loop's next round now, when it is waiting for it, and says whether it did: one at work already is left to it.
+func (l *live) runNow() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.what != waiting {
+		return false
+	}
+	select {
+	case l.wake <- struct{}{}:
+	default:
+	}
+
+	return true
 }
 
 // count says how many of the run's videos are done, of how many, and how many of them failed.
@@ -397,9 +465,14 @@ type pageState struct {
 	LastCopy time.Time     `json:"last_copy"`
 	Counts   *pageCounts   `json:"counts,omitempty"`
 	Jellyfin *pageJellyfin `json:"jellyfin,omitempty"`
-	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, and History the last such count of each day.
-	Waiting int         `json:"waiting"`
-	History []pagePoint `json:"history"`
+	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, less Unfound, those ebb has made that Jellyfin
+	// has yet to find; History is the last such count of each day. Films is how many films and episodes Jellyfin's database has none of, and
+	// UnfoundFilms ebb's of those.
+	Waiting      int         `json:"waiting"`
+	Unfound      int         `json:"unfound"`
+	Films        int         `json:"films"`
+	UnfoundFilms int         `json:"unfound_films"`
+	History      []pagePoint `json:"history"`
 	// Rounds is the latest rounds, and Failures the videos they failed on, one each, newest first.
 	Rounds   []pageRound   `json:"rounds"`
 	Failures []pageFailure `json:"failures"`
@@ -454,6 +527,9 @@ type pageCounts struct {
 	JellyfinWidths []pageCount   `json:"jellyfin_widths"`
 	// Size is how wide the pictures are wanted, --size: thumbnails narrower than it and the video both could be made again wider.
 	Size int `json:"size"`
+	// Films is how many films and episodes Jellyfin's database had none of as these were counted, from which the page moves the thumbnails on as
+	// they are made. Counts kept by an older ebb lack it.
+	Films int `json:"films"`
 	// Sets is how many of Jellyfin's sets of thumbnails were checked. Broken, Short and Long are how many were missing sheets, fell well short of
 	// their video or ran well past it, and Bad is the first of them. Held is how many videos kept their BIF, or had none made, as theirs were.
 	Sets   int       `json:"sets"`
@@ -538,10 +614,13 @@ type pageRound struct {
 
 // The kinds of round, as the page names them.
 const (
-	roundThumbnails = "Jellyfin's thumbnails"
+	roundTrickplays = "Jellyfin's trickplays"
 	roundFailures   = "Jellyfin's failures"
 	roundBIFs       = "Emby's BIFs"
 )
+
+// oldNames is what an older ebb called the rounds and failures it kept, and what they are called now.
+var oldNames = map[string]string{"Jellyfin's thumbnails": roundTrickplays, "thumbnails": failedTrickplay}
 
 // runServe keeps at it until stopped, serving the page as it goes.
 func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
@@ -576,9 +655,10 @@ func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
 	say(out, paint(quiet, "the page is on "), paint(mark, set.listen))
 
 	// the two loops go side by side; once stopped, the rounds under way are let finish putting away what they were writing
+	// each loop's lines go to the page's window on it too
 	var loops sync.WaitGroup
-	loops.Go(func() { sv.sheetsLoop(ctx, out) })
-	loops.Go(func() { sv.copyLoop(ctx, out) })
+	loops.Go(func() { sv.sheetsLoop(ctx, taskWriter{out: out, log: sv.making.log}) })
+	loops.Go(func() { sv.copyLoop(ctx, taskWriter{out: out, log: sv.copying.log}) })
 
 	var err error
 	select {
@@ -611,6 +691,8 @@ func (sv *server) sheetsLoop(ctx context.Context, out io.Writer) {
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Until(until)):
+		case <-sv.making.wake:
+			say(out, paint(quiet, "started from the page"))
 		}
 	}
 }
@@ -686,12 +768,20 @@ func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) 
 		have += n
 	}
 
+	// the sets ebb has made are left out of those waiting, though Jellyfin counts them only once it finds them
+	var unfound, unfoundFilms, films int
+	fresh, freshFilms := sv.fresh.Load(), sv.freshFilms.Load()
+	if !sv.set.failedOnly {
+		unfound, unfoundFilms, films = sv.notFound(found.videos)
+	}
+
 	sv.mu.Lock()
 	recent := lately(sv.state.Failures, time.Now())
 	sv.state.Jellyfin = &pageJellyfin{Videos: have, Widths: sv.widths(jw), When: time.Now()}
 	if !sv.set.failedOnly {
-		sv.state.Waiting = found.waiting
-		sv.state.History = daily(sv.state.History, time.Now(), found.waiting)
+		sv.state.Waiting, sv.state.Unfound, sv.state.Films, sv.state.UnfoundFilms = found.waiting-unfound, unfound, films, unfoundFilms
+		sv.state.History = daily(sv.state.History, time.Now(), sv.state.Waiting)
+		sv.freshAt, sv.freshFilmsAt = fresh, freshFilms
 	}
 	sv.mu.Unlock()
 	sv.keep()
@@ -701,11 +791,80 @@ func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) 
 	return nil
 }
 
+// notFound counts the sets ebb made of videos still waiting, which Jellyfin has yet to find: in all and of films and episodes, with how many films
+// and episodes are waiting. Those no longer waiting were found, and are forgotten. Only refill calls it, one at a time.
+func (sv *server) notFound(videos []jellyfin.Video) (unfound, unfoundFilms, films int) {
+	sv.readRecord()
+
+	// each waiting video by ID, and whether it is a film or episode
+	waiting := map[string]bool{}
+	for _, v := range videos {
+		if len(v.Thumbnails) > 0 {
+			continue
+		}
+		film := v.Type == "Movie" || v.Type == "Episode"
+		waiting[strings.ToLower(v.ID)] = film
+		if film {
+			films++
+		}
+	}
+
+	for id := range sv.unfound {
+		film, ok := waiting[id]
+		if !ok {
+			delete(sv.unfound, id)
+
+			continue
+		}
+		unfound++
+		if film {
+			unfoundFilms++
+		}
+	}
+
+	return unfound, unfoundFilms, films
+}
+
+// readRecord reads the record on from where it was last read, noting each set ebb made of a video Jellyfin had none of by its video's ID, which
+// names the set's folder. A line still being written is read the next time.
+func (sv *server) readRecord() {
+	if sv.f.Record == "" {
+		return
+	}
+	f, err := os.Open(home(sv.f.Record))
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	// a smaller record is a new one in its place
+	if info, err := f.Stat(); err != nil || info.Size() < sv.recordRead {
+		sv.recordRead = 0
+	}
+	if _, err := f.Seek(sv.recordRead, io.SeekStart); err != nil {
+		return
+	}
+
+	r := bufio.NewReader(f)
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return
+		}
+		sv.recordRead += int64(len(line))
+
+		parts := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 4)
+		if len(parts) == 4 && parts[1] == "made" && strings.HasPrefix(parts[3], noThumbnailsOf) {
+			sv.unfound[strings.ToLower(filepath.Base(filepath.Dir(parts[2])))] = true
+		}
+	}
+}
+
 // lately is the videos ebb failed on making thumbnails of in the last day, by path, which wait until a day has passed.
 func lately(failures []pageFailure, now time.Time) map[string]bool {
 	recent := map[string]bool{}
 	for _, f := range failures {
-		if f.What == failedThumbnails && now.Sub(f.Last) < retryAfter {
+		if f.What == failedTrickplay && now.Sub(f.Last) < retryAfter {
 			recent[f.Video] = true
 		}
 	}
@@ -801,6 +960,8 @@ func (sv *server) copyLoop(ctx context.Context, out io.Writer) {
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Until(next)):
+		case <-sv.copying.wake:
+			say(out, paint(quiet, "started from the page"))
 		}
 
 		sv.copyRound(ctx, out)
@@ -820,6 +981,7 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	counted := func(c *tallies) {
 		sv.mu.Lock()
 		sv.state.Counts = sv.pageCounts(c)
+		sv.state.Counts.Films = sv.state.Films
 		sv.mu.Unlock()
 		sv.keep()
 	}
@@ -832,6 +994,7 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	sv.mu.Lock()
 	if counts != nil {
 		sv.state.Counts = sv.pageCounts(counts)
+		sv.state.Counts.Films = sv.state.Films
 	}
 	if err == nil && ctx.Err() == nil {
 		sv.state.LastCopy = r.Began
@@ -851,7 +1014,7 @@ func (sv *server) sheetsName() string {
 		return roundFailures
 	}
 
-	return roundThumbnails
+	return roundTrickplays
 }
 
 // daily is the daily counts with today's set to n: the last count of each day is kept, for a year.
@@ -993,7 +1156,17 @@ func (sv *server) load() error {
 		return err
 	}
 
-	return json.Unmarshal(data, &sv.state)
+	if err := json.Unmarshal(data, &sv.state); err != nil {
+		return err
+	}
+	for i, r := range sv.state.Rounds {
+		sv.state.Rounds[i].What = cmp.Or(oldNames[r.What], r.What)
+	}
+	for i, f := range sv.state.Failures {
+		sv.state.Failures[i].What = cmp.Or(oldNames[f.What], f.What)
+	}
+
+	return nil
 }
 
 // save writes the state file whole, under another name first so a stop never leaves half of one.
@@ -1107,26 +1280,167 @@ func about(d time.Duration) string {
 	}
 }
 
-// routes is the page, and a line saying it is up for a container's health check.
+// routes is the page, what each task is doing for its button, starting one now, and a line saying it is up for a container's health check. A
+// browser on another site's page cannot start one.
 func (sv *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", sv.page)
+	mux.HandleFunc("GET /tasks", sv.tasksNow)
+	mux.HandleFunc("POST /run/{task}", sv.run)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 
-	return mux
+	return http.NewCrossOriginProtection().Handler(mux)
 }
+
+// task is the loop a button names, or nil for none.
+func (sv *server) task(id string) *live {
+	return map[string]*live{"trickplays": sv.making, "bifs": sv.copying}[id]
+}
+
+// run starts a task's next round now, from its window's button. One at work already is left to it.
+func (sv *server) run(w http.ResponseWriter, r *http.Request) {
+	l := sv.task(r.PathValue("task"))
+	switch {
+	case l == nil:
+		http.NotFound(w, r)
+	case !l.runNow():
+		http.Error(w, "it is at work already", http.StatusConflict)
+	default:
+		w.WriteHeader(http.StatusAccepted)
+	}
+}
+
+// pageTask is one of serve's tasks as its button at the top of the page says it: what it is doing, and whether it is at work.
+type pageTask struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Head  string `json:"head"`
+	Busy  bool   `json:"busy"`
+	// CanRun is whether it is waiting, so can be started now.
+	CanRun bool `json:"canRun"`
+}
+
+// tasksOf is what each of serve's tasks is doing, as their buttons say it.
+func tasksOf(trickplays, bifs pageNow, working int) []pageTask {
+	task := func(id, name string, n pageNow, working int) pageTask {
+		t := pageTask{ID: id, Busy: !n.Waiting() && n.What != "", CanRun: n.Waiting()}
+		switch {
+		case n.Waiting():
+			t.Label, t.Head = name+" · waiting", name+": waiting, next "+shortWhen(n.Next)
+		case working > 0:
+			t.Label, t.Head = fmt.Sprintf("%s · making %d…", name, working), fmt.Sprintf("%s: making %d, for %s", name, working, verify.Length(time.Since(n.Since)))
+		case n.Total > 0:
+			t.Label, t.Head = fmt.Sprintf("%s · %s %d%%…", name, n.What, n.Ended*100/n.Total), fmt.Sprintf("%s: %s, %s of %s, for %s", name, n.What, number(n.Ended), number(n.Total), verify.Length(time.Since(n.Since)))
+		default:
+			t.Label, t.Head = name+" · "+cmp.Or(n.What, "starting")+"…", name+": "+cmp.Or(n.What, "starting")
+		}
+
+		return t
+	}
+
+	return []pageTask{task("trickplays", "trickplays", trickplays, working), task("bifs", "BIFs", bifs, 0)}
+}
+
+// tasksReply is what the page's buttons ask for every few seconds: what each task is doing, and with ?task= and ?from=, the lines that task has
+// printed since the first from, in colour, and how many it has printed in all.
+type tasksReply struct {
+	Tasks []pageTask `json:"tasks"`
+	Lines []string   `json:"lines,omitempty"`
+	End   int        `json:"end"`
+}
+
+// tasksNow answers the page's buttons.
+func (sv *server) tasksNow(w http.ResponseWriter, r *http.Request) {
+	sv.mu.Lock()
+	next, nextCopy := sv.nextCheck, sv.nextCopy
+	sv.mu.Unlock()
+	reply := tasksReply{Tasks: tasksOf(sv.making.now("Trickplays", next), sv.copying.now("BIFs", nextCopy), len(sv.making.underWay()))}
+
+	if task := sv.task(r.URL.Query().Get("task")); task != nil {
+		from, _ := strconv.Atoi(r.URL.Query().Get("from"))
+		var lines []string
+		lines, reply.End = task.log.since(from)
+		for _, l := range lines {
+			reply.Lines = append(reply.Lines, tagsToHTML(l))
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if err := json.NewEncoder(w).Encode(reply); err != nil {
+		clog.Log.Debugf("answering the page's buttons: %v", err)
+	}
+}
+
+// tagPattern is the colour tags ebb's lines carry: a colour of its own, bold, a colour by number, or the end of one.
+var tagPattern = regexp.MustCompile(`</>|<(green|yellow|red|gray|cyan|bold|fg=[0-9a-fA-F]{6}|fg=\d{1,3})>`)
+
+// tagsToHTML is a line of ebb's output as HTML, its colour tags as spans and everything else as text.
+func tagsToHTML(line string) string {
+	var b strings.Builder
+	open, at := 0, 0
+	for _, m := range tagPattern.FindAllStringSubmatchIndex(line, -1) {
+		b.WriteString(html.EscapeString(line[at:m[0]]))
+		at = m[1]
+
+		switch tag := line[m[0]:m[1]]; {
+		case tag == "</>":
+			if open > 0 {
+				b.WriteString("</span>")
+				open--
+			}
+		case strings.HasPrefix(tag, "<fg=") && len(tag) == 11:
+			b.WriteString(`<span style="color:#` + tag[4:10] + `">`)
+			open++
+		case strings.HasPrefix(tag, "<fg="):
+			b.WriteString("<span>")
+			open++
+		default:
+			b.WriteString(`<span class="t-` + tag[1:len(tag)-1] + `">`)
+			open++
+		}
+	}
+	b.WriteString(html.EscapeString(line[at:]))
+	b.WriteString(strings.Repeat("</span>", open))
+
+	return b.String()
+}
+
+// releaseURL is where this ebb's release is on GitHub: its tag's page, or its commit's for a build between releases.
+func releaseURL() string {
+	const repo = "https://github.com/katbyte/emby-bif-builder"
+	switch {
+	case releaseTag.MatchString(version.Version):
+		return repo + "/releases/tag/" + version.Version
+	case version.GitCommit != "":
+		return repo + "/commit/" + version.GitCommit
+	default:
+		return repo
+	}
+}
+
+// releaseTag is how a release's version is spelled.
+var releaseTag = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 // pageData is what the page is written from.
 type pageData struct {
+	// Version is this ebb's, and Release where its release is on GitHub.
 	Version    string
+	Release    string
 	Every      string
 	FailedOnly bool
-	// Thumbnails and BIFs are what each loop is doing, and Jellyfin what Jellyfin is doing of its own.
+	// Tasks is what each of serve's tasks is doing, as their buttons say it, and Kept how many of the lines each printed the page can show.
+	Tasks []pageTask
+	Kept  int
+	// Thumbnails and BIFs are what each loop is doing, and Emby and Jellyfin what each is doing of its own.
 	Thumbnails, BIFs pageNow
+	Emby             emby.Activity
 	Jellyfin         jellyfin.Activity
 	State            pageState
-	Pace             pagePace
-	Chart            *pageChart
+	// Trickplays is the films and episodes with Jellyfin's thumbnails and without, as things stand.
+	Trickplays pageTrickplays
+	Pace       pagePace
+	Chart      *pageChart
 	// Failed is the latest failures, of Failing in all, and BadSets the first of Jellyfin's sets found wrong.
 	Failed  []pageFailure
 	Failing int
@@ -1135,6 +1449,23 @@ type pageData struct {
 	// Working is the videos being made now, and Stall how long one may go without a thumbnail before it is stopped.
 	Working []pageWork
 	Stall   string
+}
+
+// pageTrickplays is how many films and episodes have Jellyfin's thumbnails, and how many have none.
+type pageTrickplays struct {
+	Have, Missing int
+}
+
+// trickplaysNow is the films and episodes with Jellyfin's thumbnails and without, as the last round upgrading BIFs counted them, moved on by how
+// many fewer Jellyfin's database has none of since and by ebb's sets it has yet to find. Counts kept by an older ebb are not moved.
+func trickplaysNow(c *pageCounts, s pageState) pageTrickplays {
+	t := c.Total
+	missing := t.NoThumbnails()
+	if c.Films > 0 {
+		missing = min(max(0, missing+s.Films-c.Films-s.UnfoundFilms), t.Found())
+	}
+
+	return pageTrickplays{Have: t.Found() - missing, Missing: missing}
 }
 
 // pagePace is how fast the thumbnails are made, and about when Jellyfin will have them all.
@@ -1155,7 +1486,7 @@ func pace(s pageState, now time.Time, ebb float64, jellyfinDay int) pagePace {
 		var made int
 		var took time.Duration
 		for _, r := range s.Rounds {
-			if r.What == roundThumbnails && !r.Stopped && now.Sub(r.Began) < 24*time.Hour {
+			if r.What == roundTrickplays && !r.Stopped && now.Sub(r.Began) < 24*time.Hour {
 				made, took = made+r.Made, took+r.Ended.Sub(r.Began)
 			}
 		}
@@ -1270,17 +1601,28 @@ type change struct {
 
 // page writes the page as things stand.
 func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
-	d := pageData{Version: versionString(), Every: everyWords(sv.set.every), FailedOnly: sv.set.failedOnly}
+	d := pageData{Version: versionString(), Release: releaseURL(), Every: everyWords(sv.set.every), FailedOnly: sv.set.failedOnly, Kept: keptLines}
 
 	// what the rounds change is changed in a copy, so the state's lists can be read here once let go
 	sv.mu.Lock()
 	d.State = sv.state
 	next, nextCopy := sv.nextCheck, sv.nextCopy
+	freshAt, freshFilmsAt := sv.freshAt, sv.freshFilmsAt
 	sv.mu.Unlock()
-	d.Thumbnails, d.BIFs = sv.making.now("Thumbnails", next), sv.copying.now("BIFs", nextCopy)
+	d.Thumbnails, d.BIFs = sv.making.now("Trickplays", next), sv.copying.now("BIFs", nextCopy)
 	d.Working, d.Stall = sv.making.underWay(), plural(int(stallAfter/time.Minute), "minute", "minutes")
+	d.Tasks = tasksOf(d.Thumbnails, d.BIFs, len(d.Working))
 
-	d.Jellyfin = sv.jellyfin(time.Now())
+	// the sets made since the waiting videos were last counted move the counts on at once
+	if !sv.set.failedOnly {
+		fresh, films := int(sv.fresh.Load()-freshAt), int(sv.freshFilms.Load()-freshFilmsAt)
+		d.State.Waiting, d.State.Unfound, d.State.UnfoundFilms = max(0, d.State.Waiting-fresh), d.State.Unfound+fresh, d.State.UnfoundFilms+films
+	}
+	if c := d.State.Counts; c != nil {
+		d.Trickplays = trickplaysNow(c, d.State)
+	}
+
+	d.Emby, d.Jellyfin = sv.servers(time.Now())
 	d.Pace, d.Chart = pace(d.State, time.Now(), d.Thumbnails.PerHour, d.Jellyfin.Day), chart(d.State.History)
 	// Jellyfin makes them too, so the thumbnails are done when the count says, not at ebb's pace alone
 	if !d.Pace.Done.IsZero() && d.Thumbnails.Left > 0 {

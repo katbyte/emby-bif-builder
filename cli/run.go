@@ -86,11 +86,18 @@ func (s *sources) close() {
 	}
 }
 
-// say writes a line saying how a run is getting on, unless told to be quiet.
+// say writes a line saying how a run is getting on, unless told to be quiet. A task of serve's keeps it for the page, colour tags and all.
 func say(out io.Writer, parts ...string) {
-	if cout.Level >= cout.VerbosityNormal {
-		color.Fprintln(out, strings.Join(parts, ""))
+	if cout.Level < cout.VerbosityNormal {
+		return
 	}
+
+	line := strings.Join(parts, "")
+	if w, ok := out.(taskWriter); ok {
+		w.log.add(line + "\n")
+		out = w.out
+	}
+	color.Fprintln(out, line)
 }
 
 // reading is each step of reading what the videos have, as serve's page names it.
@@ -185,13 +192,14 @@ type job struct {
 // starts, then again once done: which of how many is done, what was made, how long it took, how long the rest may take, its folder and what it was
 // made from. A step that fails is said and counted, and the rest go on. A dry run says what would be done and does nothing.
 func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bool, j job, rec *place.Record) *tally {
+	p := printerOf(ctx)
 	t := &tally{done: map[plan.Action]int{}, left: map[plan.Reason]int{}}
 
 	var doing []plan.Step
 	for _, s := range steps {
 		if s.Action == plan.Leave {
 			t.left[s.Reason]++
-			cout.Verbosef("%s %s: %s\n", paint(quiet, "left     "), named(s.Video.Local), paint(quiet, s.Why))
+			p.Verbosef("%s %s: %s\n", paint(quiet, "left     "), named(s.Video.Local), paint(quiet, s.Why))
 
 			continue
 		}
@@ -222,7 +230,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 	if dry {
 		for i, s := range doing {
 			t.done[s.Action]++
-			cout.Printf("%s %s %s: %s\n%s", at(i+1), verb(todo, "would "+s.Action.String()), paint("bold", filepath.Base(s.Target)), paint(quiet, s.Why), where(s, s.Target))
+			p.Printf("%s %s %s: %s\n%s", at(i+1), verb(todo, "would "+s.Action.String()), paint("bold", filepath.Base(s.Target)), paint(quiet, s.Why), where(s, s.Target))
 		}
 
 		return t
@@ -235,7 +243,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 	_ = parallel.Each(ctx, len(doing), workers, func(ctx context.Context, i int) error {
 		s := doing[i]
 		t.mu.Lock()
-		cout.Printf("%s %s %s: %s\n", under, verb(todo, underway(s.Action)), paint("bold", filepath.Base(s.Target)), paint(quiet, s.Why))
+		p.Printf("%s %s %s: %s\n", under, verb(todo, underway(s.Action)), paint("bold", filepath.Base(s.Target)), paint(quiet, s.Why))
 		t.mu.Unlock()
 		start := time.Now()
 
@@ -252,7 +260,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 			t.failed++
 			liveOf(ctx).count(ended, len(doing), t.failed)
 			liveOf(ctx).fail(s.Video.Path, err)
-			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(s.Video.Local)), paint(bad, err.Error()), where(s, s.Target))
+			p.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(s.Video.Local)), paint(bad, err.Error()), where(s, s.Target))
 
 			return nil
 		}
@@ -271,7 +279,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 		if len(changes) == 0 {
 			t.failed++
 			liveOf(ctx).fail(s.Video.Path, err)
-			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()), where(s, target))
+			p.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()), where(s, target))
 
 			return nil
 		}
@@ -288,12 +296,12 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 			t.done[s.Action]++
 			said = fmt.Sprintf("%s %s %s: %s, in %s%s\n", at(ended), verb(good, past(s.Action)), paint("bold", filepath.Base(c.Path)), holds(data), verify.Length(time.Since(start)), paint(quiet, remaining(ended, len(doing), left))) + where(s, c.Path) + said
 		}
-		cout.Quietf("%s", said)
+		p.Quietf("%s", said)
 		// the BIF went in, and what then failed was removing one it replaces
 		if err != nil {
 			t.failed++
 			liveOf(ctx).fail(s.Video.Path, err)
-			cout.Errorf("%s %s %s: %s\n", under, verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()))
+			p.Errorf("%s %s %s: %s\n", under, verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()))
 
 			return nil
 		}
@@ -353,7 +361,7 @@ func past(a plan.Action) string {
 }
 
 // say writes the totals: what was done, or would be, what was left and why, what was removed, what failed, and where the record is.
-func (t *tally) say(dry bool, rec *place.Record) {
+func (t *tally) say(p printer, dry bool, rec *place.Record) {
 	var done []string
 	for _, a := range []plan.Action{plan.Make, plan.Upgrade, plan.Remake} {
 		if dry {
@@ -365,7 +373,7 @@ func (t *tally) say(dry bool, rec *place.Record) {
 	if !dry {
 		done = append(done, "failed "+amount(t.failed, bad))
 	}
-	cout.Quietf("%s\n", strings.Join(done, ", "))
+	p.Quietf("%s\n", strings.Join(done, ", "))
 
 	var left []string
 	for _, r := range []plan.Reason{plan.Done, plan.Held, plan.Elsewhere, plan.Gone, plan.Unreachable, plan.Incomplete, plan.Unsure} {
@@ -374,7 +382,7 @@ func (t *tally) say(dry bool, rec *place.Record) {
 		}
 	}
 	if len(left) > 0 {
-		cout.Printf("left as they are: %s\n", strings.Join(left, ", "))
+		p.Printf("left as they are: %s\n", strings.Join(left, ", "))
 	}
 
 	if !dry && (t.removed > 0 || t.done[plan.Make]+t.done[plan.Upgrade]+t.done[plan.Remake] > 0) {
@@ -382,7 +390,7 @@ func (t *tally) say(dry bool, rec *place.Record) {
 		if rec != nil {
 			line += paint(quiet, "; every change is recorded in "+rec.Path)
 		}
-		cout.Quietf("%s\n", line)
+		p.Quietf("%s\n", line)
 	}
 }
 

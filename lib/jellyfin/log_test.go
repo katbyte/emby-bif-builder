@@ -123,6 +123,45 @@ func TestWhatJellyfinIsDoing(t *testing.T) {
 	}
 }
 
+// Jellyfin's task is running from the moment it was due, as Jellyfin sets the next time then, until it ends or Jellyfin starts again.
+func TestJellyfinsTaskRunning(t *testing.T) {
+	t.Parallel()
+
+	const (
+		next = `[%s -07:00] [INF] [55] Emby.Server.Implementations.ScheduledTasks.TaskManager: Daily trigger for "Generate Trickplay Images" set to fire at %s -07:00, which is 23:59:58.9983084 from now.`
+		id   = "9047bba5-239c-a3f0-28d9-2a7a3562cdfa"
+	)
+	line := func(format string, args ...any) string {
+		return fmt.Sprintf(format, args...) + "\n"
+	}
+	zone := time.FixedZone("", -7*60*60)
+
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "log_20261219.log"), line(next, "2026-12-19 21:57:11.841", "2026-12-20 03:00:00.000"))
+	today := line(next, "2026-12-20 03:00:01.001", "2026-12-21 03:00:00.000") +
+		line(making, "2026-12-20 03:02:00.000", "Broken", id) + line(failed, "2026-12-20 03:02:11.808") +
+		line(making, "2026-12-20 09:50:00.000", "Made", id) + line(finished, "2026-12-20 09:55:00.000", "Made") +
+		line(making, "2026-12-20 10:00:00.000", "Also Broken", id) + line(failed, "2026-12-20 10:00:15.000")
+	write(t, filepath.Join(dir, "log_20261220.log"), today)
+
+	a, err := jellyfin.Lately(dir, time.Date(2026, 12, 20, 10, 30, 0, 0, zone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Running() || a.Started.Format(time.DateTime) != "2026-12-20 03:00:00" || a.Made != 1 || a.Failed != 2 {
+		t.Errorf("running %t since %v, %d made and %d failed; want since 03:00, 1 made and 2 failed", a.Running(), a.Started, a.Made, a.Failed)
+	}
+	if a.Hour != 1 || a.HourFailed != 1 || a.DayFailed != 2 {
+		t.Errorf("in the last hour %d made and %d failed, %d failed in the day; want 1, 1 and 2", a.Hour, a.HourFailed, a.DayFailed)
+	}
+
+	// Jellyfin started again, which ends the run: it sets the next time then too, but not when it was due
+	write(t, filepath.Join(dir, "log_20261220.log"), today+line(next, "2026-12-20 10:20:00.000", "2026-12-21 03:00:00.000"))
+	if a, err = jellyfin.Lately(dir, time.Date(2026, 12, 20, 10, 30, 0, 0, zone)); err != nil || a.Running() {
+		t.Errorf("after Jellyfin started again the task is running %t since %v (%v), want not running", a.Running(), a.Started, err)
+	}
+}
+
 // write writes a file of the test's own.
 func write(t *testing.T, path, text string) {
 	t.Helper()

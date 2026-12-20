@@ -11,7 +11,6 @@ import (
 	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/trickplay"
 	"github.com/katbyte/emby-bif-builder/lib/verify"
-	"github.com/katbyte/go-kt/cout"
 	"github.com/spf13/cobra"
 )
 
@@ -143,7 +142,7 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 			steps = append(steps, step)
 		}
 	}
-	cout.Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
+	printerOf(ctx).Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
 
 	if r.counted != nil {
 		held := 0
@@ -167,7 +166,7 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 	defer func() { _ = rec.Close() }()
 
 	t := carryOut(ctx, steps, f.Workers, r.limit, r.dry, job{write: s.cut, from: s.cutFrom}, rec)
-	t.say(r.dry, rec)
+	t.say(printerOf(ctx), r.dry, rec)
 	if !r.count || ctx.Err() != nil {
 		return t, nil, nil
 	}

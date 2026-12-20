@@ -113,7 +113,7 @@ Alongside, once a day, it runs `copy --upgrade`, so Emby's BIFs become Jellyfin'
 
 First it checks every set of Jellyfin's thumbnails: for sheets that are not there, and for thumbnails that fall well short of their video or run well past it, by the rule a BIF is held to, against the length Jellyfin read. No BIF is cut from such a set in place of one the video has, nor from sheets that are not there.
 
-A web page on port 9097 (`--listen`) shows what each is doing, each video being made and how far it has got, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, the incomplete thumbnails, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
+A web page on port 9097 (`--listen`) shows what each is doing, with a button for each that opens what it prints and can start one that is waiting, each video being made and how far it has got, what Emby and Jellyfin are making themselves, as their logs say, each library's videos, BIFs and trickplays, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, the incomplete trickplays, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
 
 ## lookup
 

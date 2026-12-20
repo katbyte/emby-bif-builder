@@ -6,7 +6,7 @@ It runs ffmpeg at a lower priority, as Jellyfin does, so the servers' own work c
 
 ## What it needs
 
-- **Emby's `data` folder**, read-only, for `library.db`.
+- **Emby's folder**, read-only: its database in `data`, and its `logs`, which say what Emby is making itself.
 - **Jellyfin's folder**, read-only: its database, its settings in `config`, and its `log`.
 - **The media**, to write BIFs beside the videos, and **Jellyfin's trickplay folder**, to write thumbnails in.
 - **`/data`**, for the page's counts and the record of every change.
@@ -23,12 +23,12 @@ services:
     restart: always
     user: "1000:1000"
     volumes:
-      - /srv/emby/data:/emby:ro
+      - /srv/emby:/emby:ro
       - /srv/jellyfin:/jellyfin:ro
       - /srv/media:/srv/media
       - /srv/ebb:/data
     environment:
-      - "EMBY_BIF_BUILDER_EMBY_DB_PATH=/emby/library.db"
+      - "EMBY_BIF_BUILDER_EMBY_DB_PATH=/emby/data/library.db"
       - "EMBY_BIF_BUILDER_JF_DB_PATH=/jellyfin/data/jellyfin.db"
       - "EMBY_BIF_BUILDER_JF_TRICKPLAY_PATH=/srv/media/.trickplay"
       # the servers see the media as /mnt/video; here it is where the host has it

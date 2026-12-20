@@ -378,6 +378,7 @@ type sheetJob struct {
 // it starts and again once done, as copy and build say theirs. A video that fails is said and counted, and the rest go on. A dry run says what
 // would be made.
 func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, limit int, dry bool) {
+	p := printerOf(ctx)
 	total := func() int {
 		if limit > 0 {
 			return min(src.size(), limit)
@@ -435,7 +436,7 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 		if err == nil && why != "" {
 			t.mu.Lock()
 			t.left[why]++
-			cout.Verbosef("%s %s: %s\n", verb(quiet, "left"), named(v.Path), paint(quiet, why))
+			p.Verbosef("%s %s: %s\n", verb(quiet, "left"), named(v.Path), paint(quiet, why))
 			t.mu.Unlock()
 
 			return false, false
@@ -451,7 +452,7 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 			t.made++
 			w, h, _ := job.stream.Size(job.widths[0])
 			about := plural(int(job.runTime/m.set.Interval)+1, "thumbnail", "thumbnails")
-			cout.Printf("%s %s %s: %s, %dx%d\n%s%s", at(ended), verb(todo, "would make"), paint("bold", filepath.Base(v.Path)), about, w, h, detail("in", paint(quiet, m.folder(job, job.widths[0]))), from)
+			p.Printf("%s %s %s: %s, %dx%d\n%s%s", at(ended), verb(todo, "would make"), paint("bold", filepath.Base(v.Path)), about, w, h, detail("in", paint(quiet, m.folder(job, job.widths[0]))), from)
 			t.mu.Unlock()
 
 			return false, false
@@ -465,7 +466,7 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 		)
 		if err == nil {
 			t.mu.Lock()
-			cout.Printf("%s %s %s\n", under, verb(todo, "making"), paint("bold", filepath.Base(v.Path)))
+			p.Printf("%s %s %s\n", under, verb(todo, "making"), paint("bold", filepath.Base(v.Path)))
 			t.mu.Unlock()
 
 			u := liveOf(ctx).begin(v.Path, int(job.runTime/m.set.Interval)+1)
@@ -484,7 +485,7 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 			t.failed++
 			liveOf(ctx).count(ended, total(), t.failed)
 			liveOf(ctx).fail(v.Path, err)
-			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(v.Path)), paint(bad, err.Error()), from)
+			p.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(v.Path)), paint(bad, err.Error()), from)
 
 			return true, false
 		}
@@ -492,6 +493,9 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 		t.made++
 		liveOf(ctx).count(ended, total(), t.failed)
 		liveOf(ctx).made(v.Path)
+		if len(v.Thumbnails) == 0 {
+			liveOf(ctx).fresh(v.Type == "Movie" || v.Type == "Episode")
+		}
 		left := time.Duration(float64(time.Since(begun)) / float64(ended) * float64(max(0, total()-ended)))
 		var said strings.Builder
 		for _, i := range made {
@@ -509,7 +513,7 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 			t.wider++
 			said.WriteString(detail("wider", paint(good, fmt.Sprintf("Jellyfin's thumbnails of it were %d wide", w.Width))))
 		}
-		cout.Quietf("%s%s", said.String(), from)
+		p.Quietf("%s%s", said.String(), from)
 
 		return false, false
 	}

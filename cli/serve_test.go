@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katbyte/emby-bif-builder/lib/emby"
 	"github.com/katbyte/emby-bif-builder/lib/jellyfin"
 	"github.com/katbyte/emby-bif-builder/lib/servertest"
+	"github.com/katbyte/emby-bif-builder/lib/trickplay"
 	"github.com/katbyte/go-kt/cout"
 )
 
@@ -118,19 +121,20 @@ func TestServeWithNothingCounted(t *testing.T) {
 
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
-	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Counting") || !strings.Contains(body, "Reading Jellyfin") || !strings.Contains(body, "Thumbnails: starting") || !strings.Contains(body, "BIFs: starting") {
+	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Counting") || !strings.Contains(body, "Reading Jellyfin") || !strings.Contains(body, "Trickplays: starting") || !strings.Contains(body, "BIFs: starting") {
 		t.Errorf("the page gave %d:\n%s", page.Code, body)
 	}
 
 	// what Jellyfin has shows as soon as it is read, and the cards still to be counted say how far the count has got
 	sv.state.Jellyfin = &pageJellyfin{Videos: 47900, Widths: []pageCount{{"640", 38000, true, 0}, {"320", 9900, false, 0}}}
 	sv.activity, sv.activityRead = jellyfin.Activity{Video: "/mnt/video/tv/Now.mkv", Since: time.Now().Add(-2 * time.Minute), Hour: 64, Day: 929, Ended: time.Now().Add(-time.Hour), How: "Cancelled", Took: 259 * time.Minute}, time.Now()
+	sv.embyActivity = emby.Activity{Video: "/mnt/video/tv/Emby.mkv", Since: time.Now().Add(-time.Minute), Hour: 3, Day: 21, DayFailed: 2}
 	sv.copying.start("reading the videos' folders")
 	sv.copying.count(5099, 70584, 0)
 	page = httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584", "<h2>Jellyfin making now</h2>", "<td class=\"name\">Now.mkv</td>", "<td class=\"ok\">64</td><td>929</td><td>cancelled "} {
+	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584", "<h2>Jellyfin making now</h2>", "<td class=\"name\">Now.mkv</td>", "<td><span class=\"ok\">64</span></td><td>929</td><td>cancelled ", "<h2>Emby making now</h2>", "<td class=\"name\">Emby.mkv</td>", "21, <span class=\"bad\">2 failed</span>", "BIFs · reading the videos&#39; folders 7%…"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -140,7 +144,8 @@ func TestServeWithNothingCounted(t *testing.T) {
 	}
 }
 
-// TestServeDoesBothAtOnce starts both loops with BIFs due, and the thumbnails start without waiting for the BIFs to be done.
+// TestServeDoesBothAtOnce starts both loops with BIFs due, and the trickplays start without waiting for the BIFs to be done. Then a click starts
+// the BIFs again, a week early.
 func TestServeDoesBothAtOnce(t *testing.T) {
 	alone(t)
 	l := newLibrary(t)
@@ -168,11 +173,33 @@ func TestServeDoesBothAtOnce(t *testing.T) {
 	for deadline := time.Now().Add(time.Minute); !both() && time.Now().Before(deadline); {
 		time.Sleep(20 * time.Millisecond)
 	}
+	if !both() {
+		t.Errorf("the two loops did not both run: trickplays %q, BIFs %q, rounds %+v", sv.making.now("", time.Time{}).What, sv.copying.now("", time.Time{}).What, sv.state.Rounds)
+	}
+
+	rounds := func() int {
+		sv.mu.Lock()
+		defer sv.mu.Unlock()
+
+		n := 0
+		for _, r := range sv.state.Rounds {
+			if r.What == roundBIFs {
+				n++
+			}
+		}
+
+		return n
+	}
+	run := httptest.NewRecorder()
+	sv.routes().ServeHTTP(run, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/run/bifs", nil))
+	for deadline := time.Now().Add(time.Minute); (rounds() < 2 || !sv.copying.now("", time.Time{}).Waiting()) && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	cancel()
 	loops.Wait()
 
-	if !both() {
-		t.Errorf("the two loops did not both run: thumbnails %q, BIFs %q, rounds %+v", sv.making.now("", time.Time{}).What, sv.copying.now("", time.Time{}).What, sv.state.Rounds)
+	if run.Code != http.StatusAccepted || rounds() != 2 {
+		t.Errorf("clicking run now got %d and %d BIF rounds, want %d and 2", run.Code, rounds(), http.StatusAccepted)
 	}
 	if next := sv.copying.now("", sv.nextCopy).Next; next.Before(time.Now().Add(6 * 24 * time.Hour)) {
 		t.Errorf("the next BIFs are due %v, want a week on", next)
@@ -251,11 +278,11 @@ func TestTheBacklogsPace(t *testing.T) {
 
 	// ebb made 300 in an hour and a half; a round of the failures alone, one stopped part way and one of two days ago are not counted
 	s := pageState{Waiting: 2400, Rounds: []pageRound{
-		{What: roundThumbnails, Began: now.Add(-time.Hour), Ended: now, Made: 200},
-		{What: roundThumbnails, Began: now.Add(-70 * time.Minute), Ended: now.Add(-65 * time.Minute), Made: 2, Stopped: true},
+		{What: roundTrickplays, Began: now.Add(-time.Hour), Ended: now, Made: 200},
+		{What: roundTrickplays, Began: now.Add(-70 * time.Minute), Ended: now.Add(-65 * time.Minute), Made: 2, Stopped: true},
 		{What: roundFailures, Began: now.Add(-2 * time.Hour), Ended: now.Add(-time.Hour), Made: 1},
-		{What: roundThumbnails, Began: now.Add(-3 * time.Hour), Ended: now.Add(-150 * time.Minute), Made: 100},
-		{What: roundThumbnails, Began: now.Add(-48 * time.Hour), Ended: now.Add(-47 * time.Hour), Made: 9000},
+		{What: roundTrickplays, Began: now.Add(-3 * time.Hour), Ended: now.Add(-150 * time.Minute), Made: 100},
+		{What: roundTrickplays, Began: now.Add(-48 * time.Hour), Ended: now.Add(-47 * time.Hour), Made: 9000},
 	}}
 	if p := pace(s, now, 0, 0); p.PerHour != 200 || p.Fall != 0 || !p.Done.Equal(now.Add(12*time.Hour)) {
 		t.Errorf("the pace is %+v, want 200 an hour and done in 12 hours", p)
@@ -289,7 +316,7 @@ func TestThePageShowsTheBacklogAndFailures(t *testing.T) {
 	sv := newServer(&FlagData{Record: filepath.Join(t.TempDir(), "none.tsv")}, serving{every: 7 * 24 * time.Hour})
 	now := time.Now()
 	sv.state.Waiting = 9000
-	sv.state.Rounds = []pageRound{{What: roundThumbnails, Began: now.Add(-time.Hour), Ended: now, Made: 160}}
+	sv.state.Rounds = []pageRound{{What: roundTrickplays, Began: now.Add(-time.Hour), Ended: now, Made: 160}}
 	sv.state.History = []pagePoint{{now.AddDate(0, 0, -2).Format(time.DateOnly), 9600}, {now.AddDate(0, 0, -1).Format(time.DateOnly), 9300}, {now.Format(time.DateOnly), 9000}}
 	sv.making.fail("/mnt/video/tv/Show - 01x01 - Broken.mkv", errors.New("ffmpeg <stopped>"))
 	sv.making.start(waiting)
@@ -297,7 +324,7 @@ func TestThePageShowsTheBacklogAndFailures(t *testing.T) {
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"Thumbnails: waiting", "BIFs: starting", "ebb <span class=\"ok\">160</span>", "all made</td><td>around", "<h2>Backlog</h2>", "fell about 300 a day over the last 2 days", "9,000 waiting</title>", "Show - 01x01 - Broken.mkv", "ffmpeg &lt;stopped&gt;"} {
+	for _, want := range []string{"Trickplays: waiting", "BIFs: starting", "ebb <span class=\"ok\">160</span>", "all made</td><td>around", "<h2>Backlog</h2>", "fell about 300 a day over the last 2 days", "9,000 waiting</title>", "Show - 01x01 - Broken.mkv", "ffmpeg &lt;stopped&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -336,7 +363,7 @@ func TestServeFindsIncompleteThumbnails(t *testing.T) {
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"1 missing sheets", "1 short", "1</span> held back", "so 1 videos are held back", "<h2>Incomplete thumbnails</h2>", "its sheet is not there", "where Jellyfin has the video as 1h 00m long"} {
+	for _, want := range []string{"1 missing sheets", "1 short", "1</span> held back", "so 1 videos are held back", "<h2>Incomplete trickplays</h2>", "its sheet is not there", "where Jellyfin has the video as 1h 00m long"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -388,8 +415,8 @@ func TestTheQueue(t *testing.T) {
 func TestFailuresWaitADay(t *testing.T) {
 	now := time.Now()
 	failures := []pageFailure{
-		{What: failedThumbnails, Video: "/v/recent.mkv", Last: now.Add(-time.Hour)},
-		{What: failedThumbnails, Video: "/v/old.mkv", Last: now.Add(-25 * time.Hour)},
+		{What: failedTrickplay, Video: "/v/recent.mkv", Last: now.Add(-time.Hour)},
+		{What: failedTrickplay, Video: "/v/old.mkv", Last: now.Add(-25 * time.Hour)},
 		{What: failedBIF, Video: "/v/bif.mkv", Last: now.Add(-time.Hour)},
 	}
 	if got := lately(failures, now); len(got) != 1 || !got["/v/recent.mkv"] {
@@ -508,11 +535,12 @@ func TestServeMakesThumbnailsWithoutStopping(t *testing.T) {
 	if n, failed, hours := rounds(); n != 1 || failed != 0 || hours != 1 {
 		t.Errorf("made %d and failed %d over %d rounds, want the one made once, and hours with nothing done left out: %+v", n, failed, hours, sv.state.Rounds[:min(2, len(sv.state.Rounds))])
 	}
-	if r := sv.state.Rounds[0]; r.What != roundThumbnails || r.Mended != 0 {
+	if r := sv.state.Rounds[0]; r.What != roundTrickplays || r.Mended != 0 {
 		t.Errorf("the round is %+v", r)
 	}
-	if sv.state.Waiting != 1 || len(sv.state.History) != 1 || sv.state.Jellyfin == nil {
-		t.Errorf("%d waiting, history %+v, Jellyfin's %+v, want the counts kept", sv.state.Waiting, sv.state.History, sv.state.Jellyfin)
+	// the one made is no longer waiting, though Jellyfin has yet to find it
+	if sv.state.Waiting != 0 || sv.state.Unfound != 1 || sv.state.Films != 1 || sv.state.UnfoundFilms != 1 || len(sv.state.History) != 1 || sv.state.Jellyfin == nil {
+		t.Errorf("%d waiting and %d for Jellyfin to find, history %+v, Jellyfin's %+v, want the one made counted as made, not waiting", sv.state.Waiting, sv.state.Unfound, sv.state.History, sv.state.Jellyfin)
 	}
 	if w := sv.making.underWay(); len(w) != 0 {
 		t.Errorf("still being made: %+v", w)
@@ -588,5 +616,171 @@ func TestOldCountsLackTheUpgrades(t *testing.T) {
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	if body := page.Body.String(); !strings.Contains(body, `<td class="mid">3</td></tr>`) {
 		t.Error("the page does not give the 3 BIFs that could be wider")
+	}
+}
+
+// Each task's button says what it is doing, and the window behind it what the task printed, in colour, from the last line the page had.
+func TestTheTaskButtons(t *testing.T) {
+	alone(t)
+	cout.Out = io.Discard
+
+	sv := newServer(&FlagData{Record: filepath.Join(t.TempDir(), "none.tsv")}, serving{every: 24 * time.Hour})
+	sv.making.start("making")
+	u := sv.making.begin("/mnt/video/tv/Show - 01x01.mkv", 100)
+	defer sv.making.end(u)
+	sv.copying.start(waiting)
+
+	w := taskWriter{out: io.Discard, log: sv.making.log}
+	say(w, paint(quiet, "reading the videos Jellyfin has no thumbnails of"))
+	ctx := withLive(t.Context(), sv.making)
+	printerOf(ctx).Printf("%s %s\n", paint(good, "made"), paint("bold", "Show <1> & 2.mkv"))
+
+	ask := func(query string) tasksReply {
+		t.Helper()
+		got := httptest.NewRecorder()
+		sv.routes().ServeHTTP(got, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/tasks"+query, nil))
+		var r tasksReply
+		if err := json.NewDecoder(got.Body).Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+
+		return r
+	}
+
+	r := ask("?task=trickplays&from=0")
+	if len(r.Tasks) != 2 || r.Tasks[0].Label != "trickplays · making 1…" || !r.Tasks[0].Busy || r.Tasks[1].Label != "BIFs · waiting" || r.Tasks[1].Busy || r.Tasks[0].CanRun || !r.Tasks[1].CanRun {
+		t.Errorf("the buttons are %+v, want trickplays making 1 and BIFs waiting", r.Tasks)
+	}
+	want := []string{`<span class="t-gray">reading the videos Jellyfin has no thumbnails of</span>`, `<span class="t-green">made</span> <span class="t-bold">Show &lt;1&gt; &amp; 2.mkv</span>`}
+	if r.End != 2 || !slices.Equal(r.Lines, want) {
+		t.Errorf("the lines are %q to %d, want %q to 2", r.Lines, r.End, want)
+	}
+	if r = ask("?task=trickplays&from=2"); len(r.Lines) != 0 || r.End != 2 {
+		t.Errorf("asked from the last line, the lines are %q to %d, want none", r.Lines, r.End)
+	}
+	if r = ask(""); len(r.Lines) != 0 {
+		t.Errorf("asked for no task's lines, they are %q", r.Lines)
+	}
+
+	// only the latest are kept, and one asked from before them gets all there are
+	for i := range keptLines + 10 {
+		sv.making.log.add(fmt.Sprintf("line %d\n", i))
+	}
+	if r = ask("?task=trickplays&from=1"); len(r.Lines) != keptLines || r.Lines[0] != "line 10" || r.End != keptLines+12 {
+		t.Errorf("long after, %d lines from %q to %d, want the last %d", len(r.Lines), r.Lines[0], r.End, keptLines)
+	}
+}
+
+// The Library card's trickplays move on from the last count as Jellyfin's database has fewer to make, and with the sets ebb made that Jellyfin has
+// yet to find. Counts kept by an older ebb stay as they are.
+func TestTheTrickplaysMoveOn(t *testing.T) {
+	c := &pageCounts{Total: pageLibrary{With: 900, Without: 100, JellyfinFound: 400}, Films: 600}
+	if got := trickplaysNow(c, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 480 || got.Missing != 520 {
+		t.Errorf("the trickplays are %+v, want 480 have and 520 missing: 50 made by Jellyfin and 30 by ebb", got)
+	}
+	c.Films = 0
+	if got := trickplaysNow(c, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 400 || got.Missing != 600 {
+		t.Errorf("from an older ebb's counts the trickplays are %+v, want them as counted", got)
+	}
+}
+
+// The record says which sets ebb made of videos Jellyfin had none of. Those still waiting are counted, read once, and the rest forgotten.
+func TestEbbsSetsJellyfinHasYetToFind(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "changes.tsv")
+	line := func(what, folder, why string) string {
+		return "2026-12-20T11:04:32-07:00\t" + what + "\t/trickplay/" + folder[:2] + "/" + folder + "/640 - 10x10\t" + why + "\n"
+	}
+	const (
+		film    = "f9e3f042-353e-880e-c138-dabf74428c03"
+		extra   = "0a4ed890-7639-4a7c-ab2d-a2a82725c111"
+		found   = "1b2c3d4e-0000-0000-0000-000000000000"
+		widened = "2c3d4e5f-0000-0000-0000-000000000000"
+	)
+	text := line("made", film, noThumbnailsOf+"/mnt/video/tv/Show - 01x01.mkv") + line("made", extra, noThumbnailsOf+"/mnt/video/tv/trailer.mkv") +
+		line("made", found, noThumbnailsOf+"/mnt/video/tv/Show - 01x02.mkv") + line("made", widened, narrowerOf+"/mnt/video/tv/Show - 01x03.mkv") +
+		"2026-12-20T11:05:00-07:00\twrote\t/mnt/video/tv/Show - 01x01-640-10.bif\tno BIF\n"
+	if err := os.WriteFile(record, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sv := newServer(&FlagData{Record: record}, serving{every: 24 * time.Hour})
+	videos := []jellyfin.Video{{ID: strings.ToUpper(film), Type: "Episode"}, {ID: strings.ToUpper(extra), Type: "Trailer"}, {ID: "AAAA", Type: "Movie"}, {ID: strings.ToUpper(widened), Type: "Episode", Thumbnails: []trickplay.Info{{Width: 320}}}}
+	if unfound, films, waiting := sv.notFound(videos); unfound != 2 || films != 1 || waiting != 2 {
+		t.Errorf("%d of ebb's to find, %d of them films and episodes, of %d waiting; want 2, 1 and 2", unfound, films, waiting)
+	}
+	if len(sv.unfound) != 2 || sv.unfound[found] {
+		t.Errorf("ebb's sets to find are %v, want the one Jellyfin found forgotten", sv.unfound)
+	}
+
+	// Jellyfin finds the film's, and a line half written is read once it is whole
+	if err := os.WriteFile(record, []byte(text+"2026-12-20T11:06:00-07:00\tmade\t/trickplay/ab/ab"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if unfound, films, _ := sv.notFound(videos[1:]); unfound != 1 || films != 0 {
+		t.Errorf("once Jellyfin found the film's, %d to find and %d films; want the trailer's alone", unfound, films)
+	}
+}
+
+// TestRunNow starts a waiting task from its window's button, leaves one at work alone, and lets no other site's page start one.
+func TestRunNow(t *testing.T) {
+	sv := newServer(&FlagData{}, serving{every: 24 * time.Hour})
+	sv.making.start("making")
+	sv.copying.start(waiting)
+
+	post := func(path, from string) int {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://ebb.example/"+path, nil)
+		if from != "" {
+			r.Header.Set("Sec-Fetch-Site", from)
+		}
+		got := httptest.NewRecorder()
+		sv.routes().ServeHTTP(got, r)
+
+		return got.Code
+	}
+
+	if code := post("run/bifs", "cross-site"); code != http.StatusForbidden {
+		t.Errorf("another site's page starting the BIFs got %d, want %d", code, http.StatusForbidden)
+	}
+	if len(sv.copying.wake) != 0 {
+		t.Fatal("another site's page started the BIFs")
+	}
+
+	if code := post("run/bifs", "same-origin"); code != http.StatusAccepted {
+		t.Errorf("starting the waiting BIFs got %d, want %d", code, http.StatusAccepted)
+	}
+	if code := post("run/bifs", ""); code != http.StatusAccepted || len(sv.copying.wake) != 1 {
+		t.Errorf("starting them twice got %d with %d starts waiting, want %d with 1", code, len(sv.copying.wake), http.StatusAccepted)
+	}
+
+	// the round begins, which spends the click
+	sv.copying.start("upgrading")
+	if len(sv.copying.wake) != 0 {
+		t.Error("a click from before the round began is still waiting to start another")
+	}
+	if code := post("run/bifs", "same-origin"); code != http.StatusConflict || len(sv.copying.wake) != 0 {
+		t.Errorf("starting the BIFs at work got %d, want %d and nothing started", code, http.StatusConflict)
+	}
+	if code := post("run/trickplays", "same-origin"); code != http.StatusConflict {
+		t.Errorf("starting the trickplays at work got %d, want %d", code, http.StatusConflict)
+	}
+	if code := post("run/nothing", "same-origin"); code != http.StatusNotFound {
+		t.Errorf("starting a task there is not got %d, want %d", code, http.StatusNotFound)
+	}
+}
+
+// TestOldNamesMoveOver reads the rounds and failures an older ebb kept under their new names.
+func TestOldNamesMoveOver(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "serve.json")
+	if err := os.WriteFile(state, []byte(`{"rounds":[{"what":"Jellyfin's thumbnails"},{"what":"Emby's BIFs"}],"failures":[{"what":"thumbnails","video":"/v/a.mkv"},{"what":"BIF","video":"/v/b.mkv"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sv := newServer(&FlagData{}, serving{state: state})
+	if err := sv.load(); err != nil {
+		t.Fatal(err)
+	}
+	if r, f := sv.state.Rounds, sv.state.Failures; r[0].What != roundTrickplays || r[1].What != roundBIFs || f[0].What != failedTrickplay || f[1].What != failedBIF {
+		t.Errorf("the rounds are %+v and failures %+v, want them under today's names", r, f)
 	}
 }

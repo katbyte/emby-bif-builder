@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
+<noscript><meta http-equiv="refresh" content="30"></noscript>
 <title>🌊 ebb</title>
 <script>document.documentElement.dataset.theme = localStorage.getItem('ebb-theme') || 'dark';</script>
 <style>
@@ -18,6 +18,25 @@
   header .title { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:12px; }
   header h1 { margin:0; font-size:18px; }
   header p { margin:0; color:var(--dim); font-size:14px; }
+  header p a { color:inherit; }
+  header .right { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
+
+  /* a button for each task ebb runs: what it is doing, and a click for what it prints */
+  button.task { border:1px solid var(--line); background:var(--bg); color:var(--dim); border-radius:6px; padding:3px 10px;
+                font:inherit; font-size:13px; cursor:pointer; white-space:nowrap; }
+  button.task.busy { color:var(--ink); border-color:var(--accent); }
+  button.task:hover { color:var(--ink); }
+  dialog#taskbox { width:min(980px, calc(100vw - 32px)); background:var(--card); color:var(--ink); border:1px solid var(--line);
+                   border-radius:8px; padding:14px 16px; box-shadow:0 6px 24px rgba(0,0,0,.25); }
+  dialog#taskbox::backdrop { background:rgba(0,0,0,.45); }
+  #taskbox h2 { font-size:15px; margin:0 0 10px; }
+  #taskbox h2 .desc { display:block; color:var(--dim); font-weight:400; font-size:13px; margin-top:2px; }
+  #tasklog { margin:0; height:min(62vh, 620px); overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:6px;
+             padding:8px 10px; font:12px/1.45 ui-monospace, Menlo, monospace; color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; }
+  #taskbox .row { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+  #taskbox button#taskrun { color:var(--ink); border-color:var(--accent); }
+  .t-green { color:var(--ok); } .t-yellow { color:var(--mid); } .t-red { color:var(--bad); } .t-gray { color:var(--dim); }
+  .t-cyan { color:var(--accent); } .t-bold { font-weight:700; }
 
   /* dark-mode toggle: the tide goes out to the moon */
   .theme { position:relative; flex:none; width:64px; height:30px; border-radius:999px;
@@ -90,20 +109,28 @@
 <header>
   <div class="title">
     <h1>🌊 ebb</h1>
-    <p>Emby's BIFs from Jellyfin's thumbnails, and the thumbnails Jellyfin fails on · {{ .Version }}</p>
+    <p>Emby's BIFs from Jellyfin's trickplays, and the trickplays Jellyfin fails on · <a href="{{ .Release }}">{{ .Version }}</a></p>
   </div>
-  <button class="theme" type="button" aria-label="toggle dark mode" title="toggle dark mode"
-          onclick="var h=document.documentElement,t=h.dataset.theme==='dark'?'light':'dark';h.dataset.theme=t;try{localStorage.setItem('ebb-theme',t)}catch(e){}">
-    <span class="sun">☀️</span><span class="moon">🌙</span><span class="wave">🌊</span>
-  </button>
+  <div class="right">
+    {{ range .Tasks }}<button class="task{{ if .Busy }} busy{{ end }}" type="button" data-task="{{ .ID }}" title="{{ .Head }}: click for what it prints">{{ .Label }}</button>{{ end }}
+    <button class="theme" type="button" aria-label="toggle dark mode" title="toggle dark mode"
+            onclick="var h=document.documentElement,t=h.dataset.theme==='dark'?'light':'dark';h.dataset.theme=t;try{localStorage.setItem('ebb-theme',t)}catch(e){}">
+      <span class="sun">☀️</span><span class="moon">🌙</span><span class="wave">🌊</span>
+    </button>
+  </div>
 </header>
+<dialog id="taskbox">
+  <h2><span id="taskhead"></span><span class="desc">What ebb prints as it goes, the last {{ .Kept }} lines. It follows on while open.</span></h2>
+  <pre id="tasklog"></pre>
+  <div class="row"><button class="task" type="button" id="taskrun" hidden>run now</button><button class="task" type="button" id="taskclose">close</button></div>
+</dialog>
 <main>
   <div class="cards">
     <div class="card">
       <h2>Now</h2>
       {{ template "now" .Thumbnails }}
       {{ template "now" .BIFs }}
-      <p>thumbnails all the time, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}, the list read again each hour; BIFs every {{ .Every }}, alongside</p>
+      <p>trickplays all the time, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}, the list read again each hour; BIFs every {{ .Every }}, alongside</p>
     </div>
 
     <div class="card">
@@ -111,11 +138,11 @@
       {{ with .State.Counts }}{{ with .Total }}
       <p class="big">{{ number .Found }} videos</p>
       <table class="mini">
-        <tr><th></th><th>should have</th><th>have</th><th>missing</th><th>to upgrade</th></tr>
-        <tr><td>BIFs</td><td>{{ number .Found }}</td><td class="ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td>{{ template "narrow" . }}</tr>
-        <tr><td>thumbnails</td><td>{{ number .Found }}</td><td class="ok">{{ number .JellyfinFound }}</td><td class="{{ if .NoThumbnails }}mid{{ else }}none{{ end }}">{{ number .NoThumbnails }}</td><td class="{{ if .JellyfinNarrow }}mid{{ else }}none{{ end }}">{{ number .JellyfinNarrow }}</td></tr>
+        <tr><th></th><th>have</th><th>missing</th><th>to upgrade</th></tr>
+        <tr><td>BIFs</td><td class="ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td>{{ template "narrow" . }}</tr>
+        <tr><td>trickplays</td><td class="ok">{{ number $.Trickplays.Have }}</td><td class="{{ if $.Trickplays.Missing }}mid{{ else }}none{{ end }}">{{ number $.Trickplays.Missing }}</td><td class="{{ if .JellyfinNarrow }}mid{{ else }}none{{ end }}">{{ number .JellyfinNarrow }}</td></tr>
       </table>
-      <p>{{ number .Films }} films, and {{ number .Episodes }} episodes of {{ number .Shows }} shows{{ if .Gone }}; <span class="bad">{{ number .Gone }}</span> not found{{ end }}</p>
+      <p>{{ number .Films }} films, and {{ number .Episodes }} episodes of {{ number .Shows }} shows{{ if .Gone }}; <span class="bad">{{ number .Gone }}</span> missing from disk{{ end }}</p>
       {{ end }}{{ else }}
       {{ template "counting" .BIFs }}
       {{ end }}
@@ -126,11 +153,11 @@
       {{ with .State.Counts }}
       <p class="big">{{ number .BIFs }} BIFs</p>
       <p>{{ template "widths" .Widths }}</p>
-      {{ if .Held }}<p><span class="mid">{{ number .Held }}</span> held back, as Jellyfin's thumbnails of them are incomplete</p>{{ end }}
+      {{ if .Held }}<p><span class="mid">{{ number .Held }}</span> held back, as Jellyfin's trickplays of them are incomplete</p>{{ end }}
       {{ else }}
       {{ template "counting" .BIFs }}
       {{ end }}
-      <p>upgraded from Jellyfin's thumbnails {{ when .State.LastCopy }}; next {{ when .BIFs.Next }}, every {{ .Every }}</p>
+      <p>upgraded from Jellyfin's trickplays {{ when .State.LastCopy }}; next {{ when .BIFs.Next }}, every {{ .Every }}</p>
     </div>
 
     <div class="card">
@@ -146,12 +173,26 @@
       {{ end }}{{ end }}
       <table class="mini facts">
         {{ if .State.Waiting }}<tr><td>to make</td><td><span class="mid">{{ number .State.Waiting }}</span></td></tr>{{ end }}
+        {{ if .State.Unfound }}<tr><td>to find</td><td><span class="ok">{{ number .State.Unfound }}</span> ebb made, which Jellyfin takes in as it reaches them</td></tr>{{ end }}
         {{ with .Pace }}{{ if or .PerHour .Jellyfin }}<tr><td>an hour</td><td>ebb <span class="ok">{{ number .PerHour }}</span>, Jellyfin <span class="ok">{{ number .Jellyfin }}</span></td></tr>{{ end }}
         {{ if not .Done.IsZero }}<tr><td>all made</td><td>around <span class="ink">{{ month .Done }}</span></td></tr>{{ end }}{{ end }}
         {{ with .State.Counts }}{{ if .Sets }}<tr><td>sets</td><td>{{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</td></tr>{{ end }}{{ end }}
       </table>
     </div>
   </div>
+
+  {{ with .Emby }}{{ if .Known }}
+  <section>
+    <h2>Emby making now</h2>
+    <p class="desc">What Emby is making of its own, as its log says.</p>
+    <div class="table">
+      <table>
+        <tr><th class="left">video</th><th>for</th><th>last hour</th><th>last day</th><th>next run</th></tr>
+        <tr><td class="name">{{ if .Making }}{{ name .Video }}{{ else }}<span class="none">none</span>{{ end }}</td><td>{{ if .Making }}{{ ago .Since }}{{ end }}</td><td><span class="{{ if .Hour }}ok{{ else }}none{{ end }}">{{ number .Hour }}</span>{{ if .HourFailed }}, <span class="bad">{{ number .HourFailed }} failed</span>{{ end }}</td><td>{{ number .Day }}{{ if .DayFailed }}, <span class="bad">{{ number .DayFailed }} failed</span>{{ end }}</td><td>{{ if not .Next.IsZero }}{{ short .Next }}{{ end }}</td></tr>
+      </table>
+    </div>
+  </section>
+  {{ end }}{{ end }}
 
   {{ with .Jellyfin }}{{ if .Known }}
   <section>
@@ -160,7 +201,7 @@
     <div class="table">
       <table>
         <tr><th class="left">video</th><th>for</th><th>last hour</th><th>last day</th><th>its task</th><th>next run</th></tr>
-        <tr><td class="name">{{ if .Making }}{{ name .Video }}{{ else }}<span class="none">none</span>{{ end }}</td><td>{{ if .Making }}{{ ago .Since }}{{ end }}</td><td class="{{ if .Hour }}ok{{ else }}none{{ end }}">{{ number .Hour }}</td><td>{{ number .Day }}</td><td>{{ if .How }}{{ lower .How }} {{ short .Ended }}{{ end }}</td><td>{{ if not .Next.IsZero }}{{ short .Next }}{{ end }}</td></tr>
+        <tr><td class="name">{{ if .Making }}{{ name .Video }}{{ else }}<span class="none">none</span>{{ end }}</td><td>{{ if .Making }}{{ ago .Since }}{{ end }}</td><td><span class="{{ if .Hour }}ok{{ else }}none{{ end }}">{{ number .Hour }}</span>{{ if .HourFailed }}, <span class="bad">{{ number .HourFailed }} failed</span>{{ end }}</td><td>{{ number .Day }}{{ if .DayFailed }}, <span class="bad">{{ number .DayFailed }} failed</span>{{ end }}</td><td>{{ if .Running }}<span class="ok">running</span> since {{ short .Started }}: {{ number .Made }} made{{ if .Failed }}, <span class="bad">{{ number .Failed }} failed</span>{{ end }}{{ else if .How }}{{ lower .How }} {{ short .Ended }}{{ end }}</td><td>{{ if not .Next.IsZero }}{{ short .Next }}{{ end }}</td></tr>
       </table>
     </div>
   </section>
@@ -169,7 +210,7 @@
   {{ if .Working }}
   <section>
     <h2>Making now</h2>
-    <p class="desc">The videos ebb is making thumbnails of right now, the longest going first. One that writes no thumbnail for {{ .Stall }} is stopped and counted as failed.</p>
+    <p class="desc">The videos ebb is making trickplays of right now, the longest going first. One that writes no thumbnail for {{ .Stall }} is stopped and counted as failed.</p>
     <div class="table">
       <table>
         <tr><th class="left">video</th><th>for</th><th>thumbnails</th><th class="left">done</th></tr>
@@ -184,10 +225,10 @@
   {{ with .Chart }}
   <section>
     <h2>Backlog</h2>
-    <p class="desc">Videos Jellyfin has no thumbnails of, the last count each day.{{ with $.Pace }}{{ if .Fall }} It fell about {{ number .Fall }} a day over the last {{ .Days }} days, with Jellyfin's own making and new videos counted.{{ end }}{{ end }}</p>
+    <p class="desc">Videos with no trickplay yet, the last count each day.{{ with $.Pace }}{{ if .Fall }} It fell about {{ number .Fall }} a day over the last {{ .Days }} days, with Jellyfin's own making and new videos counted.{{ end }}{{ end }}</p>
     <div class="chart">
       <div class="axis"><span>{{ number .Top }}</span><span>{{ number .Bottom }}</span></div>
-      <svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img" aria-label="videos waiting for thumbnails each day, {{ .First }} to {{ .Last }}">
+      <svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img" aria-label="videos waiting for a trickplay each day, {{ .First }} to {{ .Last }}">
         <line class="grid" x1="0" y1="8" x2="1000" y2="8"/>
         <line class="grid" x1="0" y1="80" x2="1000" y2="80"/>
         <line class="grid" x1="0" y1="152" x2="1000" y2="152"/>
@@ -207,7 +248,7 @@
     <div class="table">
       <table>
         <tr><th colspan="6"></th><th colspan="4" class="group sep">Emby's BIFs</th><th colspan="4" class="group sep">Jellyfin trickplays</th></tr>
-        <tr><th>library</th><th>films</th><th>shows</th><th>episodes</th><th>extras</th><th>not found</th>
+        <tr><th>library</th><th>films</th><th>shows</th><th>episodes</th><th>extras</th><th>missing from disk</th>
           <th class="sep">have</th><th>missing</th><th>to copy</th><th>to upgrade</th>
           <th class="sep">have</th><th>at {{ .Size }}</th><th>narrower</th><th>missing</th></tr>
         {{ range .Libraries }}<tr><td>{{ .Name }}</td>{{ template "counts" . }}</tr>{{ end }}
@@ -236,7 +277,7 @@
 
   {{ with .State.Counts }}{{ if .Sets }}
   <section>
-    <h2>Incomplete thumbnails</h2>
+    <h2>Incomplete trickplays</h2>
     <p class="desc">Jellyfin's sets missing sheets, or falling well short of their video or running well past it, as the round upgrading Emby's BIFs last found them{{ if gt .Incomplete (len $.BadSets) }}: {{ len $.BadSets }} of {{ number .Incomplete }}{{ end }}. No BIF is cut from one in place of a good one{{ if .Held }}, so {{ number .Held }} videos are held back until Jellyfin's are whole{{ end }}.</p>
     {{ if $.BadSets }}
     <div class="table">
@@ -255,7 +296,7 @@
 
   <section>
     <h2>Rounds</h2>
-    <p class="desc">The latest rounds, newest first. A round making thumbnails that found nothing to do is left out.</p>
+    <p class="desc">The latest rounds, newest first. A round making trickplays that found nothing to do is left out.</p>
     {{ if .State.Rounds }}
     <div class="table">
       <table>
@@ -275,7 +316,7 @@
 
   <section>
     <h2>Latest changes</h2>
-    <p class="desc">The newest lines of the record: every BIF and set of thumbnails written, replaced or removed.</p>
+    <p class="desc">The newest lines of the record: every BIF and trickplay written, replaced or removed.</p>
     {{ if .Changes }}
     <div class="table">
       <table>
@@ -290,6 +331,71 @@
     {{ end }}
   </section>
 </main>
+<script>
+// each task's button says what it is doing, asked every few seconds, and a click opens what it prints, which follows on while open. The page is
+// drawn again every 30 seconds, but not while that is open.
+(function () {
+  var box = document.getElementById('taskbox'), log = document.getElementById('tasklog'), head = document.getElementById('taskhead');
+  var run = document.getElementById('taskrun');
+  var open = null, from = 0, timer = null, heads = {}, can = {}, empty = false;
+
+  function paint(tasks) {
+    tasks.forEach(function (t) {
+      var b = document.querySelector('button.task[data-task="' + t.id + '"]');
+      if (!b) return;
+      b.textContent = t.label;
+      b.title = t.head + ': click for what it prints';
+      b.classList.toggle('busy', t.busy);
+      heads[t.id] = t.head;
+      can[t.id] = t.canRun;
+    });
+    if (open && heads[open]) head.textContent = heads[open];
+    if (open && !run.disabled) run.hidden = !can[open];
+  }
+
+  function ask() {
+    clearTimeout(timer);
+    var asked = open, url = 'tasks' + (open ? '?task=' + open + '&from=' + from : '');
+    fetch(url, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (st) {
+      paint(st.tasks);
+      if (!open || open !== asked) return;
+      var atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+      if (st.lines && empty) { log.textContent = ''; empty = false; }
+      if (st.lines) log.insertAdjacentHTML('beforeend', st.lines.join('\n') + '\n');
+      if (!st.end && !empty) { log.innerHTML = '<span class="t-gray">Nothing yet: it has printed nothing since ebb started.</span>\n'; empty = true; }
+      from = st.end;
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }).catch(function () {}).then(function () { timer = setTimeout(ask, open ? 1000 : 5000); });
+  }
+
+  function shut() { if (box.open) box.close(); open = null; }
+  document.querySelectorAll('button.task[data-task]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      open = b.dataset.task; from = 0; empty = false; log.textContent = ''; head.textContent = heads[open] || b.textContent;
+      run.hidden = !can[open];
+      box.showModal();
+      ask();
+    });
+  });
+  document.getElementById('taskclose').addEventListener('click', shut);
+  run.addEventListener('click', function () {
+    run.disabled = true; run.textContent = 'starting…';
+    fetch('run/' + open, { method: 'POST' }).catch(function () {}).then(function () {
+      run.disabled = false; run.textContent = 'run now';
+      ask();
+    });
+  });
+  box.addEventListener('close', function () { open = null; });
+  // a click outside the window closes it, as escape does
+  box.addEventListener('click', function (e) {
+    var r = box.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) shut();
+  });
+
+  setInterval(function () { if (!box.open) location.reload(); }, 30000);
+  ask();
+})();
+</script>
 </body>
 </html>
 {{ define "now" }}<p class="big">{{ .Name }}: {{ if .Waiting }}waiting{{ else if .What }}{{ .What }}{{ else }}starting{{ end }}</p>

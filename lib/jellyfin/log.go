@@ -129,8 +129,12 @@ type Activity struct {
 	// Video is the file Jellyfin is making thumbnails of now, and Since when it began; empty when it is making none.
 	Video string
 	Since time.Time
-	// Hour and Day are how many videos' thumbnails it finished in the last hour and the last day.
-	Hour, Day int
+	// Hour and Day are how many videos' thumbnails it finished in the last hour and the last day, and HourFailed and DayFailed how many it failed on.
+	Hour, Day, HourFailed, DayFailed int
+	// Started is when its task began, while it runs, and Made and Failed how many it has made and failed on since. The log says only when a
+	// schedule starts it, not a click in Jellyfin's dashboard.
+	Started      time.Time
+	Made, Failed int
 	// Ended is when its task last ended, How how it ended (Completed, Cancelled, Aborted or Failed) and Took how long it ran.
 	Ended time.Time
 	How   string
@@ -142,8 +146,13 @@ type Activity struct {
 // Making is whether Jellyfin is making thumbnails now.
 func (a Activity) Making() bool { return a.Video != "" }
 
+// Running is whether its task is running, as far as the log says.
+func (a Activity) Running() bool { return !a.Started.IsZero() }
+
 // Known is whether the log said anything of its making of thumbnails.
-func (a Activity) Known() bool { return a.Making() || a.Day > 0 || a.How != "" || !a.Next.IsZero() }
+func (a Activity) Known() bool {
+	return a.Making() || a.Running() || a.Day+a.DayFailed > 0 || a.How != "" || !a.Next.IsZero()
+}
 
 // Lately is what Jellyfin's log in dir says of its making of thumbnails as of now, read from its last two files: today's and yesterday's.
 func Lately(dir string, now time.Time) (Activity, error) {
@@ -181,14 +190,16 @@ func noteLine(a *Activity, line []byte, now time.Time) {
 		switch {
 		case bytes.Contains(line, logFinished):
 			a.Video, a.Since = "", time.Time{}
-			if at := lineTime(line); now.Sub(at) <= 24*time.Hour {
-				a.Day++
-				if now.Sub(at) <= time.Hour {
-					a.Hour++
-				}
+			a.Hour, a.Day = within(line, now, a.Hour, a.Day)
+			if a.Running() {
+				a.Made++
 			}
 		case bytes.Contains(line, logFailed):
 			a.Video, a.Since = "", time.Time{}
+			a.HourFailed, a.DayFailed = within(line, now, a.HourFailed, a.DayFailed)
+			if a.Running() {
+				a.Failed++
+			}
 		default:
 			if m := logMakingPath.FindSubmatch(line); m != nil {
 				a.Video, a.Since = string(m[1]), lineTime(line)
@@ -203,12 +214,38 @@ func noteLine(a *Activity, line []byte, now time.Time) {
 				seconds, _ := strconv.Atoi(string(m[3]))
 				a.Ended, a.How, a.Took = at, string(m[1]), time.Duration(minutes)*time.Minute+time.Duration(seconds)*time.Second
 			}
-			a.Video, a.Since = "", time.Time{}
+			a.Video, a.Since, a.Started = "", time.Time{}, time.Time{}
 		}
 		if m := logTaskNext.FindSubmatch(line); m != nil {
-			if at, err := time.Parse("2006-01-02 15:04:05.000 -07:00", string(m[1])); err == nil {
-				a.Next = at
+			if next, err := time.Parse("2006-01-02 15:04:05.000 -07:00", string(m[1])); err == nil {
+				noteTrigger(a, lineTime(line), next)
 			}
 		}
 	}
+}
+
+// noteTrigger notes Jellyfin setting when its task next runs. It does so as the task starts, at the moment it was due, and as Jellyfin starts,
+// which ends a run under way.
+func noteTrigger(a *Activity, at, next time.Time) {
+	due := !a.Next.IsZero() && at.Sub(a.Next) >= -time.Minute && at.Sub(a.Next) <= time.Minute
+	switch {
+	case due && !a.Running():
+		a.Started, a.Made, a.Failed = a.Next, 0, 0
+	case !due:
+		a.Started = time.Time{}
+	}
+	a.Next = next
+}
+
+// within adds a line to the counts of the last hour and the last day it falls in.
+func within(line []byte, now time.Time, hour, day int) (inHour, inDay int) {
+	at := lineTime(line)
+	if now.Sub(at) <= time.Hour {
+		hour++
+	}
+	if now.Sub(at) <= 24*time.Hour {
+		day++
+	}
+
+	return hour, day
 }

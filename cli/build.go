@@ -122,7 +122,7 @@ func runBuild(cmd *cobra.Command, f *FlagData, upgrade, dry bool, limit int) err
 
 	b := builder{o: ffmpeg.Options{Program: f.FFmpeg, HWAccel: f.HWAccel, KeyFrames: f.KeyFrames, Width: f.Size, Quality: ffmpegQuality}, naming: naming, every: every}
 	t := carryOut(ctx, steps, f.BuildWorkers, limit, dry, job{write: b.build, from: b.from}, rec)
-	t.say(dry, rec)
+	t.say(printer{}, dry, rec)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("stopped: %w", err)
 	}
