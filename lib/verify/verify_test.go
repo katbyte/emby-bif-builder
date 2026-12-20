@@ -8,6 +8,7 @@ import (
 
 	"github.com/katbyte/emby-bif-builder/lib/bif"
 	"github.com/katbyte/emby-bif-builder/lib/inventory"
+	"github.com/katbyte/emby-bif-builder/lib/trickplay"
 	"github.com/katbyte/emby-bif-builder/lib/verify"
 )
 
@@ -62,6 +63,32 @@ func TestLength(t *testing.T) {
 	} {
 		if got := verify.Length(d); got != want {
 			t.Errorf("%s reads %q, want %q", d, got, want)
+		}
+	}
+}
+
+// A set of Jellyfin's thumbnails is wrong when sheets are missing, or its thumbnails fall well short of the video or run well past it as Jellyfin
+// read it, the same as a BIF's pictures. One of a video Jellyfin has no length for is fine once its sheets are there.
+func TestASetOfThumbnails(t *testing.T) {
+	t.Parallel()
+
+	i := trickplay.Info{ItemID: "0B001001", Width: 320, Height: 180, Columns: 10, Rows: 10, Count: 360, Interval: 10 * time.Second}
+	for _, c := range []struct {
+		missing int
+		length  time.Duration
+		kind    verify.Kind
+		why     string
+	}{
+		{0, time.Hour, 0, ""},
+		{0, 0, 0, ""},
+		{1, time.Hour, verify.Broken, "1 of its 4 sheets are not there"},
+		{4, time.Hour, verify.Broken, "none of its 4 sheets are there"},
+		{0, 2 * time.Hour, verify.Short, "its 360 thumbnails cover 1h 00m, where Jellyfin has the video as 2h 00m long"},
+		{0, 30 * time.Minute, verify.Long, "where Jellyfin has the video as 30m 00s long"},
+	} {
+		p, wrong := verify.Set(i, c.missing, c.length)
+		if wrong != (c.kind != 0) || p.Kind != c.kind || !strings.Contains(p.Why, c.why) {
+			t.Errorf("%d missing of a video %s long: %v %+v, want %v %q", c.missing, c.length, wrong, p, c.kind, c.why)
 		}
 	}
 }

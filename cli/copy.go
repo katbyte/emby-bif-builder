@@ -9,6 +9,7 @@ import (
 	"github.com/katbyte/emby-bif-builder/lib/bif"
 	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/trickplay"
+	"github.com/katbyte/emby-bif-builder/lib/verify"
 	"github.com/katbyte/go-kt/cout"
 	"github.com/spf13/cobra"
 )
@@ -74,11 +75,12 @@ func runCopy(cmd *cobra.Command, f *FlagData, r copyRun) error {
 	return t.err()
 }
 
-// copyRun is how copy is to run: whether to upgrade, a dry run, at most how many, and whether to count what there is once done, as scan does.
+// copyRun is how copy is to run: whether to upgrade, a dry run, at most how many, whether to count what there is once done, as scan does, and
+// whether to check every set of Jellyfin's thumbnails first, as serve does.
 type copyRun struct {
 	upgrade, dry bool
 	limit        int
-	count        bool
+	count, sets  bool
 }
 
 // copyBIFs makes BIFs from Jellyfin's thumbnails and says the totals, returning what it did and, when asked, the counts of what there is once done.
@@ -106,10 +108,28 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 		return nil, nil, fmt.Errorf("stopped: %w", err)
 	}
 
+	var (
+		sets int
+		bad  map[string]badSet
+	)
+	if r.sets {
+		liveOf(ctx).start("checking Jellyfin's thumbnails")
+		if sets, bad, err = s.checkSets(ctx, f, out); err != nil {
+			return nil, nil, fmt.Errorf("checking Jellyfin's thumbnails: %w", err)
+		}
+		liveOf(ctx).start("upgrading")
+	}
+
 	var steps []plan.Step
 	for _, v := range inv.Videos {
 		if f.inScope(v) && v.Jellyfin != nil {
-			steps = append(steps, plan.Copy(v, plan.CopyOptions{Naming: naming, Upgrade: r.upgrade, Changed: s.changed}))
+			step := plan.Copy(v, plan.CopyOptions{Naming: naming, Upgrade: r.upgrade, Changed: s.changed})
+
+			// no BIF is cut from incomplete thumbnails in place of one the video has, nor from sheets that are not there
+			if b, ok := bad[step.From.Folder(s.trickplay)]; ok && (step.Action == plan.Upgrade || step.Action == plan.Remake || step.Action == plan.Make && b.problem.Kind == verify.Broken) {
+				step.Action, step.Reason, step.Why = plan.Leave, plan.Incomplete, "Jellyfin's thumbnails are incomplete: "+b.problem.Why
+			}
+			steps = append(steps, step)
 		}
 	}
 	cout.Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
@@ -149,7 +169,10 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 		return t, nil, err
 	}
 
-	return t, countUp(f, s, inv, nil, widths), nil
+	c := countUp(f, s, inv, nil, widths)
+	c.sets, c.bad, c.held = sets, inOrder(bad), t.left[plan.Incomplete]
+
+	return t, c, nil
 }
 
 // cutFrom is the set of Jellyfin's thumbnails a step's BIF is cut from, as the line that starts it says.

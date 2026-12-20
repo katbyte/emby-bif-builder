@@ -47,6 +47,10 @@ type tallies struct {
 	single, several       int
 	jfWidths              map[int]int
 	jfVideos, remakes     int
+	// sets is how many of Jellyfin's sets of thumbnails were checked, bad those found incomplete, and held how many videos kept their BIF or had
+	// none made as theirs were, when serve checked them.
+	sets, held int
+	bad        []badSet
 }
 
 // countUp counts the videos and their BIFs, library by library, and Jellyfin's thumbnails of them. lengths is how long Emby has each video as, by

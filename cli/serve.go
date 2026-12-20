@@ -34,9 +34,11 @@ const (
 	checkEvery    = time.Hour
 	keptRounds    = 50
 	keptFailures  = 200
+	keptBadSets   = 500
 	keptDays      = 365
 	shownChanges  = 40
 	shownFailures = 20
+	shownBadSets  = 20
 )
 
 // What a loop is doing between rounds, and the kinds of video a round fails on, as the page says them.
@@ -63,11 +65,13 @@ func serveCmd() *cobra.Command {
 Every hour it reads Jellyfin's log and makes the thumbnails of each video Jellyfin failed on,
 as trickplay does, then goes on through the rest Jellyfin has yet to make until the hour is
 up, unless --failed-only is given. Alongside, once a day or as --every says, it runs
-copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide thumbnails.
+copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide thumbnails. First it checks every set of
+Jellyfin's thumbnails for missing sheets, or thumbnails well short of the video or past it, and
+cuts no BIF from those in place of one a video has.
 
 A web page on --listen shows what each is doing, each library's videos, BIFs and thumbnails,
-the backlog by day and about when it will be done, the videos that failed, each round and the
-latest changes. The counts and rounds are kept in --state, so a restart
+the backlog by day and about when it will be done, the videos that failed, the incomplete
+thumbnails, each round and the latest changes. The counts and rounds are kept in --state, so a restart
 shows them again and keeps to the schedule.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -288,7 +292,29 @@ type pageCounts struct {
 	JellyfinWidths []pageCount   `json:"jellyfin_widths"`
 	// Size is how wide the pictures are wanted, --size: thumbnails narrower than it and the video both could be made again wider.
 	Size int `json:"size"`
+	// Sets is how many of Jellyfin's sets of thumbnails were checked. Broken, Short and Long are how many were missing sheets, fell well short of
+	// their video or ran well past it, and Bad is the first of them. Held is how many videos kept their BIF, or had none made, as theirs were.
+	Sets   int       `json:"sets"`
+	Held   int       `json:"held"`
+	Broken int       `json:"broken"`
+	Short  int       `json:"short"`
+	Long   int       `json:"long"`
+	Bad    []pageSet `json:"bad"`
 }
+
+// Incomplete is how many of Jellyfin's sets of thumbnails were found wrong.
+func (c pageCounts) Incomplete() int { return c.Broken + c.Short + c.Long }
+
+// pageSet is a set of Jellyfin's thumbnails found wrong: whose, how wide, what is wrong and why.
+type pageSet struct {
+	Video string `json:"video"`
+	Width int    `json:"width"`
+	Kind  string `json:"kind"`
+	Why   string `json:"why"`
+}
+
+// Name is the video's file name.
+func (s pageSet) Name() string { return filepath.Base(s.Video) }
 
 // pageLibrary is a library's line of the table, as scan counts it.
 type pageLibrary struct {
@@ -437,7 +463,7 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	r := pageRound{What: roundBIFs, Began: time.Now()}
 	sv.copying.start("upgrading")
 
-	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true})
+	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true})
 	if t != nil {
 		r.Made, r.Replaced, r.Removed, r.Failed = t.done[plan.Make], t.done[plan.Upgrade]+t.done[plan.Remake], t.removed, t.failed
 	}
@@ -583,6 +609,21 @@ func (sv *server) pageCounts(c *tallies) *pageCounts {
 	}
 	p.JellyfinWidths = byWidth(jw)
 
+	p.Sets, p.Held = c.sets, c.held
+	for _, b := range c.bad {
+		switch b.problem.Kind {
+		case verify.Broken, verify.Unopened:
+			p.Broken++
+		case verify.Short:
+			p.Short++
+		case verify.Long:
+			p.Long++
+		}
+		if len(p.Bad) < keptBadSets {
+			p.Bad = append(p.Bad, pageSet{Video: b.video.Path, Width: b.info.Width, Kind: b.problem.Kind.String(), Why: b.problem.Why})
+		}
+	}
+
 	return p
 }
 
@@ -673,9 +714,10 @@ type pageData struct {
 	State            pageState
 	Pace             pagePace
 	Chart            *pageChart
-	// Failed is the latest failures, of Failing in all.
+	// Failed is the latest failures, of Failing in all, and BadSets the first of Jellyfin's sets found wrong.
 	Failed  []pageFailure
 	Failing int
+	BadSets []pageSet
 	Changes []change
 }
 
@@ -820,6 +862,9 @@ func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
 
 	d.Pace, d.Chart = pace(d.State, time.Now()), chart(d.State.History)
 	d.Failed, d.Failing = d.State.Failures[:min(len(d.State.Failures), shownFailures)], len(d.State.Failures)
+	if c := d.State.Counts; c != nil {
+		d.BadSets = c.Bad[:min(len(c.Bad), shownBadSets)]
+	}
 	d.Changes = latestChanges(home(sv.f.Record), shownChanges)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

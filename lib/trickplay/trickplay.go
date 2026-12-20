@@ -49,6 +49,30 @@ func (i Info) Sheets() int {
 	return (i.Count + per - 1) / per
 }
 
+// Missing is how many of the set's sheets are not in its folder: every one when the folder is not there.
+func Missing(root string, i Info) (int, error) {
+	entries, err := os.ReadDir(i.Folder(root))
+	if errors.Is(err, fs.ErrNotExist) {
+		return i.Sheets(), nil
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	there := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		there[e.Name()] = true
+	}
+	missing := 0
+	for n := range i.Sheets() {
+		if !there[strconv.Itoa(n)+".jpg"] {
+			missing++
+		}
+	}
+
+	return missing, nil
+}
+
 // check says what is wrong with an Info that could not have come from Jellyfin.
 func (i Info) check() error {
 	switch {

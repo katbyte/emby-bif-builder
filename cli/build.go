@@ -36,7 +36,8 @@ library is set), --size wide (640) unless the video is narrower.
 Decoding is slow: a film takes a minute or more on the processor. --keyframes takes the
 video's key frames alone, which is many times faster, each picture then being the key frame
 at or before its time. --hwaccel cuda decodes on an NVIDIA card instead, which the media
-servers may be using already. --build-workers says how many videos to decode at once (1).
+servers may be using already. --build-workers says how many videos to decode at once, one
+for each processor unless set.
 
 Videos Jellyfin has thumbnails of are left to copy, which needs no decoding. Without
 --jf-db-path, every video without a BIF is built from.

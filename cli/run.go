@@ -353,7 +353,7 @@ func (t *tally) say(dry bool, rec *place.Record) {
 	cout.Quietf("%s\n", strings.Join(done, ", "))
 
 	var left []string
-	for _, r := range []plan.Reason{plan.Done, plan.Held, plan.Elsewhere, plan.Gone, plan.Unreachable, plan.Unsure} {
+	for _, r := range []plan.Reason{plan.Done, plan.Held, plan.Elsewhere, plan.Gone, plan.Unreachable, plan.Incomplete, plan.Unsure} {
 		if n := t.left[r]; n > 0 {
 			left = append(left, fmt.Sprintf("%s %s", amount(n, leftColour[r]), r))
 		}
@@ -373,7 +373,7 @@ func (t *tally) say(dry bool, rec *place.Record) {
 
 // leftColour is the colour of each count of videos left as they are: those that have what they need are good, those --upgrade or another run would
 // see to are still to do, and those not there are bad.
-var leftColour = map[plan.Reason]string{plan.Done: good, plan.Held: todo, plan.Elsewhere: quiet, plan.Gone: bad, plan.Unreachable: todo, plan.Unsure: todo}
+var leftColour = map[plan.Reason]string{plan.Done: good, plan.Held: todo, plan.Elsewhere: quiet, plan.Gone: bad, plan.Unreachable: todo, plan.Incomplete: bad, plan.Unsure: todo}
 
 // err is the run's error: none unless a step failed.
 func (t *tally) err() error {

@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -251,6 +253,42 @@ func (d *DB) Picture(ctx context.Context, id string) (Picture, bool, error) {
 	p.HDR = transfer.String == "smpte2084" || transfer.String == "arib-std-b67" || dv.Int64 > 0
 
 	return p, true, nil
+}
+
+// lengthsAtOnce is how many videos' lengths are asked for in one question of Jellyfin's database.
+const lengthsAtOnce = 500
+
+// Lengths is how long Jellyfin read each of these videos to run, by item ID as its database spells it. A video Jellyfin has no length for is left
+// out.
+func (d *DB) Lengths(ctx context.Context, ids []string) (map[string]time.Duration, error) {
+	lengths := make(map[string]time.Duration, len(ids))
+	for batch := range slices.Chunk(ids, lengthsAtOnce) {
+		args := make([]any, 0, len(batch))
+		for _, id := range batch {
+			args = append(args, strings.ToUpper(id))
+		}
+
+		got := map[string]time.Duration{}
+		each := func(rows *sql.Rows) error {
+			var (
+				id    string
+				ticks int64
+			)
+			if err := rows.Scan(&id, &ticks); err != nil {
+				return err
+			}
+			// Jellyfin counts in ticks of a ten-millionth of a second
+			got[id] = time.Duration(ticks) * 100
+
+			return nil
+		}
+		if err := d.db.Rows(ctx, func() { clear(got) }, each, "SELECT Id, RunTimeTicks FROM BaseItems WHERE RunTimeTicks > 0 AND Id IN (?"+strings.Repeat(", ?", len(args)-1)+")", args...); err != nil {
+			return nil, fmt.Errorf("reading how long Jellyfin's videos are: %w", err)
+		}
+		maps.Copy(lengths, got)
+	}
+
+	return lengths, nil
 }
 
 // shortType is Jellyfin's type without the namespace it is written with: Episode for MediaBrowser.Controller.Entities.TV.Episode.

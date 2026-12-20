@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **`serve` finds Jellyfin's incomplete thumbnails**, missing sheets or short of their video, lists them, and replaces no BIF from them.
+- **`trickplay` and `build` decode a video per processor at once**, where they did one; `--build-workers` still sets it.
+
 ## 0.3.0 (2026-12-19)
 
 - **`trickplay` makes thumbnails of videos whose picture changes size partway**, as an advert cut in does, where Jellyfin fails or mistimes them.

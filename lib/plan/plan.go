@@ -59,6 +59,9 @@ const (
 	Unsure
 	// Unreachable is a video that is there but cannot be opened from here, nor a BIF written beside it under its name.
 	Unreachable
+	// Incomplete is a video whose Jellyfin thumbnails are missing sheets, or fall well short of it or run well past it, so no BIF is cut from them
+	// in place of one it has, nor from missing sheets at all.
+	Incomplete
 )
 
 // String is the reason as the totals say it.
@@ -76,6 +79,8 @@ func (r Reason) String() string {
 		return "could not be told"
 	case Unreachable:
 		return "cannot be opened from here"
+	case Incomplete:
+		return "have Jellyfin thumbnails that are incomplete"
 	default:
 		return "unknown"
 	}

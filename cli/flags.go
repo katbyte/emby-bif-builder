@@ -20,15 +20,13 @@ import (
 	"github.com/spf13/viper"
 )
 
-// The defaults. Thirty-two folders or BIFs are read at once, past which a share answers no faster. Videos are built from one at a time, since
-// decoding is what a machine has least of.
+// The defaults. Thirty-two folders or BIFs are read at once, past which a share answers no faster.
 const (
-	defaultReadWorkers  = 32
-	defaultBuildWorkers = 1
-	defaultSize         = 640
-	defaultName         = "size"
-	defaultFFmpeg       = "ffmpeg"
-	defaultRecord       = "~/.emby-bif-builder-changes.tsv"
+	defaultReadWorkers = 32
+	defaultSize        = 640
+	defaultName        = "size"
+	defaultFFmpeg      = "ffmpeg"
+	defaultRecord      = "~/.emby-bif-builder-changes.tsv"
 )
 
 // The settings naming the servers' files, as the commands that need them say when one is not set.
@@ -38,8 +36,12 @@ const (
 	trickplaySetting  = "jf-trickplay-path"
 )
 
-// defaultWorkers is how many BIFs are cut at once: one for each processor, as cutting is all picture work and the share is barely waited on.
-var defaultWorkers = runtime.GOMAXPROCS(0)
+// defaultWorkers is how many BIFs are cut at once, and defaultBuildWorkers how many videos are decoded at once: one for each processor, as both are
+// all picture work and the share is barely waited on.
+var (
+	defaultWorkers      = runtime.GOMAXPROCS(0)
+	defaultBuildWorkers = runtime.GOMAXPROCS(0)
+)
 
 type FlagData struct {
 	EmbyDB       string `mapstructure:"emby-db-path"`

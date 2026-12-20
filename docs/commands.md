@@ -79,7 +79,7 @@ For each video Jellyfin has no thumbnails of, and that has no BIF, ffmpeg decode
 
 - `--keyframes` decodes only the key frames, which is many times faster. Each picture is then the key frame at or before its time, which can be a few seconds early.
 - `--hwaccel cuda` decodes on an NVIDIA card, with an ffmpeg built to. A card already decoding for Jellyfin's own thumbnails is shared, and each goes slower.
-- `--build-workers` says how many videos are decoded at once, 1 unless set.
+- `--build-workers` says how many videos are decoded at once, one for each processor unless set.
 
 With `--upgrade`, a BIF narrower than `--size`, and narrower than the video itself as Emby read it, is replaced, as is one that cannot be read.
 
@@ -111,7 +111,9 @@ Runs until stopped, as a [container](container.md) does. Every hour it makes the
 
 Alongside, once a day, it runs `copy --upgrade`, so Emby's BIFs become Jellyfin's 640-wide thumbnails. `--every week` makes that weekly; `3d`, `2w` and `12h` work too.
 
-A web page on port 9097 (`--listen`) shows what each is doing, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
+First it checks every set of Jellyfin's thumbnails: for sheets that are not there, and for thumbnails that fall well short of their video or run well past it, by the rule a BIF is held to, against the length Jellyfin read. No BIF is cut from such a set in place of one the video has, nor from sheets that are not there.
+
+A web page on port 9097 (`--listen`) shows what each is doing, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, the incomplete thumbnails, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
 
 ## lookup
 

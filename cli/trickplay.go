@@ -30,7 +30,8 @@ func trickplayCmd() *cobra.Command {
 		Short: "Make Jellyfin's thumbnails for the videos it has not got to yet, the way Jellyfin makes them",
 		Long: `Makes Jellyfin's thumbnails of each video it has none of yet, as Jellyfin would: the same
 frames, at the same size, on the same sheets, in its trickplay folder. Jellyfin makes them a
-video at a time; ebb makes --build-workers at once (1), and on another machine if need be.
+video at a time; ebb makes --build-workers at once (one for each processor), and on another
+machine if need be.
 
 Jellyfin adds them to its database itself when it next looks at each video, in its trickplay
 task or a library scan. ebb never writes to the database, only the sheets.

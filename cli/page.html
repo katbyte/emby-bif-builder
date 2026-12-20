@@ -120,6 +120,7 @@
       {{ with .State.Counts }}
       <p class="big">{{ number .BIFs }} BIFs</p>
       <p>{{ range .Widths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
+      {{ if .Held }}<p><span class="mid">{{ number .Held }}</span> held back, as Jellyfin's thumbnails of them are incomplete</p>{{ end }}
       {{ else }}
       <p class="big">Not counted yet</p>
       {{ end }}
@@ -131,6 +132,7 @@
       {{ with .State.Counts }}
       <p class="big">{{ number .JellyfinVideos }} videos have them</p>
       <p>{{ range .JellyfinWidths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
+      {{ if .Sets }}<p>{{ number .Sets }} sets checked: {{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</p>{{ end }}
       {{ else }}
       <p class="big">Not counted yet</p>
       {{ end }}
@@ -191,6 +193,25 @@
     <p class="desc">None.</p>
     {{ end }}
   </section>
+
+  {{ with .State.Counts }}{{ if .Sets }}
+  <section>
+    <h2>Incomplete thumbnails</h2>
+    <p class="desc">Jellyfin's sets missing sheets, or falling well short of their video or running well past it, as found when Emby's BIFs were last upgraded{{ if gt .Incomplete (len $.BadSets) }}: {{ len $.BadSets }} of {{ number .Incomplete }}{{ end }}. No BIF is cut from one in place of a good one{{ if .Held }}, so {{ number .Held }} videos are held back until Jellyfin's are whole{{ end }}.</p>
+    {{ if $.BadSets }}
+    <div class="table">
+      <table>
+        <tr><th class="left">video</th><th>width</th><th class="left">what</th><th class="left">why</th></tr>
+        {{ range $.BadSets }}
+        <tr><td class="left">{{ .Name }}</td><td>{{ .Width }}</td><td class="left {{ if eq .Kind "broken" }}bad{{ else }}mid{{ end }}">{{ .Kind }}</td><td class="why">{{ .Why }}</td></tr>
+        {{ end }}
+      </table>
+    </div>
+    {{ else }}
+    <p class="desc">None.</p>
+    {{ end }}
+  </section>
+  {{ end }}{{ end }}
 
   <section>
     <h2>Rounds</h2>

@@ -81,8 +81,8 @@ type library struct {
 	fresh, narrow, twice, built, wide, gone string
 	// film has 544-wide thumbnails, and trailer, an extra, thumbnails and no BIF.
 	film, trailer string
-	// freshThumbnails is Jellyfin's set for fresh.
-	freshThumbnails trickplay.Info
+	// freshThumbnails and narrowThumbnails are Jellyfin's sets for fresh and narrow.
+	freshThumbnails, narrowThumbnails trickplay.Info
 }
 
 func newLibrary(t *testing.T) *library {
@@ -98,7 +98,7 @@ func newLibrary(t *testing.T) *library {
 	l.freshThumbnails = s.Thumbnails(l.fresh, 64, 36, 23)
 
 	l.narrow = s.Episode("tv/Show (2020)/Season 1/Show - 01x02 - Narrow.mkv")
-	s.Thumbnails(l.narrow, 64, 36, 23)
+	l.narrowThumbnails = s.Thumbnails(l.narrow, 64, 36, 23)
 	s.BIF(l.narrow, "Show - 01x02 - Narrow-320-10.bif", 32, 18, 23)
 
 	l.twice = s.Episode("tv/Show (2020)/Season 1/Show - 01x03 - Twice.mkv")
@@ -842,7 +842,8 @@ func TestTrickplayMakesJellyfinsThumbnails(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(folder)); err != nil {
 		t.Fatal(err)
 	}
-	printed, said, err = run(t, "trickplay", "--dry-run")
+	// one at a time, so the lines come in the order the videos are taken
+	printed, said, err = run(t, "trickplay", "--dry-run", "--build-workers", "1")
 	if all := printed + said; err != nil || !strings.Contains(all, "Jellyfin's log says it failed on 1 of them") || strings.Index(all, "01x06 - Failed.mkv") > strings.Index(all, "01x01 - Made.mkv") {
 		t.Errorf("the video Jellyfin failed on did not go first (%v):\n%s", err, all)
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katbyte/emby-bif-builder/lib/servertest"
 	"github.com/katbyte/go-kt/cout"
 )
 
@@ -247,6 +249,45 @@ func TestThePageShowsTheBacklogAndFailures(t *testing.T) {
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
 	for _, want := range []string{"Thumbnails: waiting", "BIFs: starting", "makes about <span class=\"ok\">160</span> an hour", "as the count falls", "<h2>Backlog</h2>", "fell about 300 a day over the last 2 days", "9,000 waiting</title>", "Show - 01x01 - Broken.mkv", "ffmpeg &lt;stopped&gt;"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page does not hold %q", want)
+		}
+	}
+}
+
+// TestServeFindsIncompleteThumbnails checks Jellyfin's sets as BIFs are upgraded: one missing its sheet is cut into no BIF in place of the one its
+// video has, one well short of its video is still cut into a BIF for a video with none, and the page lists both.
+func TestServeFindsIncompleteThumbnails(t *testing.T) {
+	alone(t)
+	l := newLibrary(t)
+	if err := os.Remove(filepath.Join(l.narrowThumbnails.Folder(l.Trickplay), "0.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	l.Picture(l.fresh, servertest.Picture{Codec: "h264", Width: 64, Height: 36, RunTime: time.Hour})
+	set(t, l.Servers)
+	if _, err := Make(); err != nil {
+		t.Fatal(err)
+	}
+	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
+
+	sv := newServer(GetFlags(), serving{every: 7 * 24 * time.Hour, state: filepath.Join(t.TempDir(), "state.json")})
+	sv.copyRound(t.Context(), io.Discard)
+
+	c := sv.state.Counts
+	if c == nil || c.Sets != 6 || c.Broken != 1 || c.Short != 1 || c.Long != 0 || c.Held != 1 || len(c.Bad) != 2 || c.Bad[0].Name() != "Show - 01x02 - Narrow.mkv" || c.Bad[1].Name() != "Show - 01x01 - Fresh.mkv" {
+		t.Fatalf("the sets checked are %+v", c)
+	}
+	if _, err := os.Stat(l.bif(l.narrow, "Show - 01x02 - Narrow-320-10.bif")); err != nil {
+		t.Errorf("the BIF beside the video whose thumbnails are missing a sheet was replaced: %v", err)
+	}
+	if _, err := os.Stat(l.bif(l.fresh, "Show - 01x01 - Fresh-64-10.bif")); err != nil {
+		t.Errorf("no BIF was cut from the short thumbnails for the video with none: %v", err)
+	}
+
+	page := httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	body := page.Body.String()
+	for _, want := range []string{"6 sets checked", "1 missing sheets", "1 short", "1</span> held back", "so 1 videos are held back", "<h2>Incomplete thumbnails</h2>", "its sheet is not there", "where Jellyfin has the video as 1h 00m long"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}

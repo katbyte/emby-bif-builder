@@ -181,3 +181,26 @@ func TestReadingAnItemID(t *testing.T) {
 		}
 	}
 }
+
+// A set's missing sheets are those its count needs that are not in its folder: every one when the folder is not there.
+func TestMissingSheets(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	i := trickplay.Info{ItemID: "0B001001-0000-0000-0000-000000001001", Width: 64, Height: 36, Columns: 2, Rows: 2, Count: 7, Interval: 10 * time.Second}
+	if n, err := trickplay.Missing(root, i); err != nil || n != 2 {
+		t.Errorf("with no folder %d are missing (%v), want both", n, err)
+	}
+
+	if err := os.MkdirAll(i.Folder(root), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"1.jpg", "2.jpg", "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(i.Folder(root), name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := trickplay.Missing(root, i); err != nil || n != 1 {
+		t.Errorf("with 0.jpg not there %d are missing (%v), want 1", n, err)
+	}
+}

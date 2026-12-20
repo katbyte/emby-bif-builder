@@ -1,6 +1,7 @@
 package jellyfin_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,34 @@ func TestWhatJellyfinReadOfAPicture(t *testing.T) {
 
 	if _, ok, err := db.Picture(t.Context(), none); ok || err != nil {
 		t.Errorf("a video with no picture read had one (%v)", err)
+	}
+}
+
+// Each video's length comes by its item ID, however many are asked for at once, and a video Jellyfin has no length for, or an ID it does not have,
+// is left out.
+func TestTheLengths(t *testing.T) {
+	t.Parallel()
+
+	s := servertest.New(t)
+	long := s.Episode("tv/Show/Show - 01x01.mkv")
+	s.Thumbnails(long, 64, 36, 5)
+	id := s.Picture(long, servertest.Picture{Codec: "h264", Width: 64, Height: 36, RunTime: 42 * time.Minute})
+	none := s.Thumbnails(s.Episode("tv/Show/Show - 01x02.mkv"), 64, 36, 5)
+	s.Done()
+
+	db, err := jellyfin.Open(t.Context(), s.JellyfinDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	ids := make([]string, 0, 1202)
+	ids = append(ids, strings.ToLower(id), none.ItemID)
+	for n := range 1200 {
+		ids = append(ids, fmt.Sprintf("00000000-0000-0000-0000-%012d", n))
+	}
+	got, err := db.Lengths(t.Context(), ids)
+	if err != nil || len(got) != 1 || got[strings.ToUpper(id)] != 42*time.Minute {
+		t.Errorf("the lengths are %v (%v), want the first video's alone, 42m", got, err)
 	}
 }
