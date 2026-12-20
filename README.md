@@ -61,7 +61,8 @@ ebb clean                     # remove the BIFs left behind when their video was
 | [`scan`](docs/commands.md#scan) | reads everything once, lists each BIF that is broken, short or long for its video with the run that replaces it, each stray and each video not found, then counts each library's videos, those with a BIF and without and what copy would do, and how wide, how named and who made the BIFs; with `--pictures`, reads every picture too |
 | [`copy`](docs/commands.md#copy) | cuts a BIF from Jellyfin's thumbnail sheets for each video that has none; with `--upgrade`, also replaces BIFs narrower than Jellyfin's thumbnails, and removes the old ones |
 | [`build`](docs/commands.md#build) | builds a BIF from the video with ffmpeg, for videos Jellyfin has no thumbnails of |
-| [`trickplay`](docs/commands.md#trickplay) | makes Jellyfin's own thumbnails of each video it has none of, as Jellyfin would, for Jellyfin to find |
+| [`trickplay`](docs/commands.md#trickplay) | makes Jellyfin's own thumbnails of each video it has none of, as Jellyfin would, for Jellyfin to find; those Jellyfin failed on first |
+| [`serve`](docs/commands.md#serve) | runs until stopped, as a [container](docs/container.md) does: makes the thumbnails Jellyfin failed on every hour, upgrades Emby's BIFs every day or week, and shows it all on a web page |
 | [`lookup`](docs/commands.md#lookup) | says what a video, a BIF beside one, a Jellyfin item ID or a trickplay folder is, and what each server has for it |
 | [`rename`](docs/commands.md#rename) | names each BIF for what it holds, `<video>-<width>-<seconds>.bif`, so a `-320-10.bif` holding pictures 640 wide becomes `-640-10.bif` |
 | [`clean`](docs/commands.md#clean) | removes the strays scan lists: BIFs whose video is no longer beside them, and half-written ones |
@@ -89,6 +90,10 @@ All can be a flag, an environment variable, or a line in a settings file.
 | `EMBY_BIF_BUILDER_FFMPEG` | `--ffmpeg` | `ffmpeg` | the ffmpeg `build` and `trickplay` run |
 | `EMBY_BIF_BUILDER_HWACCEL` | `--hwaccel` | none | `cuda` to decode on an NVIDIA card |
 | `EMBY_BIF_BUILDER_KEYFRAMES` | `--keyframes` | `false` | decode only key frames: many times faster, each picture the key frame at or before its time |
+| `EMBY_BIF_BUILDER_EVERY` | `--every` | `day` | how often `serve` upgrades Emby's BIFs: `week`, `3d`, `12h` |
+| `EMBY_BIF_BUILDER_FAILED_ONLY` | `--failed-only` | `false` | `serve` makes only the thumbnails Jellyfin failed on |
+| `EMBY_BIF_BUILDER_LISTEN` | `--listen` | `:9097` | where `serve` shows its page |
+| `EMBY_BIF_BUILDER_STATE` | `--state` | `~/.emby-bif-builder-serve.json` | where `serve` keeps its page's counts and rounds |
 | `EMBY_BIF_BUILDER_LOG` | | `WARN` | log level: `INFO` or `DEBUG` say more |
 | `EMBY_BIF_BUILDER_CONFIG` | `--config` | | the one settings file to read |
 
@@ -131,6 +136,7 @@ Emby finds a BIF beside a video whichever of these it is called, and shows what 
 ## More
 
 - [Every command, and what it does to each video](docs/commands.md)
+- [Running it in a container](docs/container.md)
 - [What a BIF is, and how Jellyfin keeps its thumbnails](docs/formats.md)
 - [Development and tests](docs/development.md)
 - [Contributing and releases](CONTRIBUTING.md)

@@ -98,6 +98,9 @@ func (o Options) OnCard(s Stream) bool {
 //
 // Each frame is timed by its place in the video at Jellyfin's frame rate, not by when the file says to show it, and the frame nearest each step of
 // the interval is taken. Width is the widest Jellyfin is set to make them, Quality its qscale, and Threads how many it encodes the pictures with.
+//
+// On the processor, a video whose picture changes size partway, as an advert cut into a recording does, is taken past the change as one: Jellyfin
+// takes the thumbnails after it at the wrong times, or fails.
 func (o Options) JellyfinArgs(video string, s Stream, dir string) []string {
 	rate := s.FrameRate
 	if rate <= 0 {
@@ -122,7 +125,8 @@ func (o Options) JellyfinArgs(video string, s Stream, dir string) []string {
 		if o.HWAccel == "" {
 			args = append(args, "-threads", strconv.Itoa(o.Threads))
 		}
-		args = append(args, "-i", "file:"+video)
+		// ebb's own: where the picture changes size partway, Jellyfin's ffmpeg starts counting the frames again, and takes the rest at the wrong times
+		args = append(args, "-reinit_filter", "0", "-i", "file:"+video)
 	}
 
 	return append(args, "-map", "0:"+strconv.Itoa(s.Index), "-an", "-sn", "-vf", filter, "-threads", strconv.Itoa(o.Threads), "-c:v", "mjpeg", "-qscale:v", strconv.Itoa(o.Quality), "-fps_mode", "passthrough", "-f", "image2", filepath.Join(dir, "%08d.jpg"))

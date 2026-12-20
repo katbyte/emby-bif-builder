@@ -827,6 +827,61 @@ func TestTrickplayMakesJellyfinsThumbnails(t *testing.T) {
 		t.Errorf("a second run gave %v:\n%s%s", err, printed, said)
 	}
 
+	// a video Jellyfin's log says it failed on goes first, or alone with --failed-only
+	failed := s.Episode("tv/Show/Show - 01x06 - Failed.mkv")
+	failedID := s.Picture(failed, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, RunTime: time.Minute})
+	logs := filepath.Join(filepath.Dir(filepath.Dir(s.JellyfinDB)), "log")
+	if err := os.MkdirAll(logs, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	log := "[2026-12-19 17:43:20.123 -07:00] [INF] [17] Jellyfin.Server.Implementations.Trickplay.TrickplayManager: Creating trickplay files at 320 width, for \"" + failed + "\" [ID: " + strings.ToLower(failedID) + "]\n" +
+		"[2026-12-19 17:43:41.826 -07:00] [ERR] [17] Jellyfin.Server.Implementations.Trickplay.TrickplayManager: Error creating trickplay images.\n"
+	if err := os.WriteFile(filepath.Join(logs, "log_20261219.log"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(folder)); err != nil {
+		t.Fatal(err)
+	}
+	printed, said, err = run(t, "trickplay", "--dry-run")
+	if all := printed + said; err != nil || !strings.Contains(all, "Jellyfin's log says it failed on 1 of them") || strings.Index(all, "01x06 - Failed.mkv") > strings.Index(all, "01x01 - Made.mkv") {
+		t.Errorf("the video Jellyfin failed on did not go first (%v):\n%s", err, all)
+	}
+	printed, said, err = run(t, "trickplay", "--dry-run", "--failed-only")
+	if all := printed + said; err != nil || !strings.Contains(all, "would make Show - 01x06 - Failed.mkv") || strings.Contains(all, "01x01 - Made.mkv") {
+		t.Errorf("--failed-only made other than the video Jellyfin failed on (%v):\n%s", err, all)
+	}
+
+	// a video whose thumbnails are narrower than Jellyfin is now set to make gets wider ones beside them, and one as wide as the video is left
+	if err := os.Remove(s.Local(failed)); err != nil {
+		t.Fatal(err)
+	}
+	narrow := s.Episode("tv/Show/Show - 01x07 - Narrow.mkv")
+	s.Thumbnails(narrow, 160, 90, 5)
+	narrowID := s.Picture(narrow, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, AspectRatio: "16:9", FrameRate: 25, RunTime: 55 * time.Second})
+	video, err := os.ReadFile(s.Local(made))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.Local(narrow), video, 0o600); err != nil { //nolint:gosec // the test's own video, in its own folder
+		t.Fatal(err)
+	}
+	small := s.Episode("tv/Show/Show - 01x08 - Small.mkv")
+	s.Thumbnails(small, 240, 180, 5)
+	s.Picture(small, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 240, Height: 180, RunTime: time.Minute})
+
+	printed, said, err = run(t, "trickplay")
+	for _, want := range []string{"and 3 with thumbnails narrower than 320", "Show - 01x07 - Narrow.mkv: 6 thumbnails on 2 sheets, 320x180", "made 2, failed 0, 1 wider than Jellyfin's", "1 have thumbnails as wide as the video"} {
+		if err != nil || !strings.Contains(printed+said, want) {
+			t.Errorf("the run did not say %q (%v):\n%s%s", want, err, printed, said)
+		}
+	}
+	if _, err := os.Stat(trickplay.Info{ItemID: narrowID, Width: 320, Columns: 2, Rows: 2}.Folder(s.Trickplay)); err != nil {
+		t.Errorf("the wider thumbnails were not made: %v", err)
+	}
+	if lines := recorded(t, record); !slices.ContainsFunc(lines, func(line string) bool { return strings.HasSuffix(line, "\t"+narrowerOf+narrow) }) {
+		t.Errorf("the record does not say the wider thumbnails were made in place of narrower ones: %q", lines)
+	}
+
 	// Jellyfin set to take key frames alone picks other frames, so nothing is made
 	s.JellyfinSettings(`<EnableKeyFrameOnlyExtraction>true</EnableKeyFrameOnlyExtraction>`)
 	if _, _, err := run(t, "trickplay"); err == nil || !strings.Contains(err.Error(), "key frames alone") {

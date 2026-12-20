@@ -103,6 +103,11 @@ install: ## Install ebb into GOPATH/bin with version info from git
 	@echo "==> installing..."
 	go build -ldflags "-X github.com/katbyte/go-kt/version.GitCommit=${GIT_COMMIT} -X github.com/katbyte/go-kt/version.Version=${GIT_VERSION}" -o "$$(go env GOPATH)/bin/ebb" .
 
+# golang and alpine come from Google's mirror of Docker Hub, and from Docker Hub itself when the mirror gives nothing
+docker: ## Build the ebb container image, with Jellyfin's own ffmpeg and version info from git
+	@echo "==> building docker image..."
+	docker build --build-arg VERSION=${GIT_VERSION} --build-arg COMMIT=${GIT_COMMIT} -t emby-bif-builder . || docker build --build-arg REGISTRY=docker.io/library --build-arg VERSION=${GIT_VERSION} --build-arg COMMIT=${GIT_COMMIT} -t emby-bif-builder .
+
 tools: $(ACTIONLINT) $(GOFUMPT) $(GOLANGCI_LINT) $(GOLANGCI_LINT_MODULES) $(MARKDOWNLINT) $(SHELLCHECK) $(TYPOS) $(YAMLLINT) $(ZIZMOR) ## Install all pinned dev tools into .tools/bin
 
 ##@ Formatting
@@ -220,4 +225,4 @@ cover-html: cover ## Run the tests with coverage and open the HTML report
 
 check-all: build test testacc lint actionlint zizmor yamllint shellcheck typos markdownlint depscheck ## Run build + tests (incl. live) + all linters + depscheck
 
-.PHONY: default all help fmt goimports build install get-ffmpeg lint lint-fix actionlint yamllint shellcheck zizmor typos typos-fix markdownlint depscheck check-all tools test test-live testacc cover cover-html
+.PHONY: default all help fmt goimports build install docker get-ffmpeg lint lint-fix actionlint yamllint shellcheck zizmor typos typos-fix markdownlint depscheck check-all tools test test-live testacc cover cover-html

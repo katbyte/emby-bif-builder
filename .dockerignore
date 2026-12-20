@@ -1,0 +1,13 @@
+.git
+.github
+.idea
+.tools/bin
+.tools/venv
+.tools/npm
+.coverage
+.ffmpeg
+.emby-bif-builder
+dist
+ebb
+*.md
+.claude/

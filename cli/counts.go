@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gookit/color"
 	"github.com/katbyte/emby-bif-builder/lib/emby"
@@ -21,12 +22,37 @@ type libraryCounts struct {
 	with, without                  int
 	jellyfin, copyable, upgradable int
 	gone                           int
+	// jellyfinFound is the videos Jellyfin has thumbnails of that are found, to set against those with a BIF, and jellyfinNarrow those of them
+	// whose thumbnails are narrower than --size and the video both, so could be made again wider.
+	jellyfinFound, jellyfinNarrow int
 }
 
-// writeStats writes the counts a scan ends with: the table of each library, then the BIFs, then Jellyfin's thumbnails.
-func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, found findings) {
-	lengths := found.lengths
+// libraryLine is a library's name and its line of the table.
+type libraryLine struct {
+	name string
+	libraryCounts
+}
 
+// tallies is what the counts a scan ends with are made from, which serve's page shows too.
+type tallies struct {
+	// libraries is each library with videos in it, in Emby's order, and total all of them together.
+	libraries []libraryLine
+	total     libraryCounts
+
+	widths, names, makers map[string]int
+	bifs, unknown         int
+	wronglyNamed          int
+	wrong                 map[verify.Kind]int
+	singleShort           int
+	single, several       int
+	jfWidths              map[int]int
+	jfVideos, remakes     int
+}
+
+// countUp counts the videos and their BIFs, library by library, and Jellyfin's thumbnails of them. lengths is how long Emby has each video as, by
+// ID, which says whether a BIF is short or long; without it a BIF is only checked for whether it can be read. widths is how wide Emby has each
+// video as, which says whether Jellyfin's thumbnails of it could be wider; without it they are not counted.
+func countUp(f *FlagData, s *sources, inv *inventory.Inventory, lengths map[int64]time.Duration, widths map[int64]int) *tallies {
 	byLib := map[string]*libraryCounts{}
 	for _, l := range inv.Libraries {
 		byLib[l.Name] = &libraryCounts{}
@@ -35,25 +61,16 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 		byLib[sh.Library].shows++
 	}
 
-	var (
-		widths, names, makers = map[string]int{}, map[string]int{}, map[string]int{}
-		bifs, unknown         int
-		wronglyNamed          int
-		wrong                 = map[verify.Kind]int{}
-		singleShort           int
-		single, several       int
-		jfWidths              = map[int]int{}
-		jfVideos, remakes     int
-	)
+	c := &tallies{widths: map[string]int{}, names: map[string]int{}, makers: map[string]int{}, wrong: map[verify.Kind]int{}, jfWidths: map[int]int{}}
 	for _, v := range inv.Videos {
-		c := byLib[v.Library]
+		lib := byLib[v.Library]
 		switch v.Kind {
 		case emby.Film:
-			c.films++
+			lib.films++
 		case emby.Episode:
-			c.episodes++
+			lib.episodes++
 		default:
-			c.extras++
+			lib.extras++
 		}
 		if !f.inScope(v) {
 			continue
@@ -61,39 +78,39 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 
 		switch {
 		case v.Err != nil || !v.Found:
-			c.gone++
+			lib.gone++
 		case len(v.BIFs) > 0:
-			c.with++
+			lib.with++
 		default:
-			c.without++
+			lib.without++
 		}
 
-		bifs += len(v.BIFs)
+		c.bifs += len(v.BIFs)
 		if len(v.BIFs) > 1 {
-			several++
+			c.several++
 		}
 		if len(v.BIFs) > 0 && lengths[v.ID] <= 0 {
-			unknown += len(v.BIFs)
+			c.unknown += len(v.BIFs)
 		}
 		for _, b := range v.BIFs {
-			names[nameOf(b)]++
+			c.names[nameOf(b)]++
 			p, isWrong := verify.Check(b, lengths[v.ID])
 			if isWrong {
-				wrong[p.Kind]++
+				c.wrong[p.Kind]++
 			}
 			if b.Err != nil {
 				continue
 			}
 
-			widths[strconv.Itoa(b.Info.Width)]++
-			makers[plan.Maker(b.Info.Note)]++
+			c.widths[strconv.Itoa(b.Info.Width)]++
+			c.makers[plan.Maker(b.Info.Note)]++
 			if misnamed(b) {
-				wronglyNamed++
+				c.wronglyNamed++
 			}
 			if b.Info.Frames == 1 {
-				single++
+				c.single++
 				if p.Kind == verify.Short {
-					singleShort++
+					c.singleShort++
 				}
 			}
 		}
@@ -102,40 +119,65 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 			continue
 		}
 		jf, _ := v.Jellyfin.Widest()
-		jfVideos++
-		jfWidths[jf.Width]++
-		c.jellyfin++
+		c.jfVideos++
+		c.jfWidths[jf.Width]++
+		lib.jellyfin++
+		if v.Err == nil && v.Found {
+			lib.jellyfinFound++
+
+			// Jellyfin makes them as wide as it is set to, or as the video when that is narrower, a pixel less for an odd width
+			want := f.Size
+			if w := widths[v.ID]; w > 0 && w < want {
+				want = w
+			}
+			if widths != nil && jf.Width < want-1 {
+				lib.jellyfinNarrow++
+			}
+		}
 
 		// what copy would do, with leave to upgrade, so both counts come from the one rule
 		switch plan.Copy(v, plan.CopyOptions{Upgrade: true, Changed: s.changed}).Action {
 		case plan.Make:
-			c.copyable++
+			lib.copyable++
 		case plan.Upgrade:
-			c.upgradable++
+			lib.upgradable++
 		case plan.Remake:
-			remakes++
+			c.remakes++
 		case plan.Leave:
 		}
 	}
+
+	for _, l := range inv.Libraries {
+		// a library of music or photos has none of what is counted
+		lib := byLib[l.Name]
+		if lib == nil || lib.films+lib.shows+lib.episodes+lib.extras == 0 {
+			continue
+		}
+		c.libraries = append(c.libraries, libraryLine{name: l.Name, libraryCounts: *lib})
+		t := &c.total
+		t.films, t.shows, t.episodes, t.extras = t.films+lib.films, t.shows+lib.shows, t.episodes+lib.episodes, t.extras+lib.extras
+		t.with, t.without, t.gone = t.with+lib.with, t.without+lib.without, t.gone+lib.gone
+		t.jellyfin, t.copyable, t.upgradable = t.jellyfin+lib.jellyfin, t.copyable+lib.copyable, t.upgradable+lib.upgradable
+		t.jellyfinFound, t.jellyfinNarrow = t.jellyfinFound+lib.jellyfinFound, t.jellyfinNarrow+lib.jellyfinNarrow
+	}
+
+	return c
+}
+
+// writeStats writes the counts a scan ends with: the table of each library, then the BIFs, then Jellyfin's thumbnails.
+func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, found findings) {
+	c := countUp(f, s, inv, found.lengths, nil)
 
 	head := []string{"library", "films", "shows", "episodes", "extras", "with a BIF", "without", "not found", "Jellyfin has", "to copy", "to upgrade"}
 	for i, h := range head {
 		head[i] = paint(mark, h)
 	}
-	rows := [][]string{head}
-	var total libraryCounts
-	for _, l := range inv.Libraries {
-		// a library of music or photos has none of what is counted
-		c := byLib[l.Name]
-		if c.films+c.shows+c.episodes+c.extras == 0 {
-			continue
-		}
-		rows = append(rows, row(l.Name, c))
-		total.films, total.shows, total.episodes, total.extras = total.films+c.films, total.shows+c.shows, total.episodes+c.episodes, total.extras+c.extras
-		total.with, total.without, total.gone = total.with+c.with, total.without+c.without, total.gone+c.gone
-		total.jellyfin, total.copyable, total.upgradable = total.jellyfin+c.jellyfin, total.copyable+c.copyable, total.upgradable+c.upgradable
+	rows := make([][]string, 0, len(c.libraries)+2)
+	rows = append(rows, head)
+	for _, l := range c.libraries {
+		rows = append(rows, row(l.name, &l.libraryCounts))
 	}
-	rows = append(rows, row(paint(mark, "total"), &total))
+	rows = append(rows, row(paint(mark, "total"), &c.total))
 	for _, line := range table(rows) {
 		color.Fprintln(w, line)
 	}
@@ -145,8 +187,8 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 		scope = "films, episodes and extras"
 	}
 	color.Fprintln(w, paint(quiet, "\nThe BIF and Jellyfin columns count "+scope+". To copy is what copy would make a BIF for; to upgrade, what copy --upgrade would replace."))
-	if remakes > 0 {
-		color.Fprintf(w, "Jellyfin has also made its thumbnails again for %s that ebb cut BIFs of, which copy cuts again.\n", counted(remakes, "video", "videos", todo))
+	if c.remakes > 0 {
+		color.Fprintf(w, "Jellyfin has also made its thumbnails again for %s that ebb cut BIFs of, which copy cuts again.\n", counted(c.remakes, "video", "videos", todo))
 	}
 
 	// a width is good once it is as wide as ebb makes them, and one to upgrade when it is narrower
@@ -157,26 +199,26 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 
 		return todo
 	}
-	color.Fprintf(w, "\n%s %s\n", paint(mark, "BIFs beside the "+scope+":"), number(bifs))
-	color.Fprintf(w, "  by width:  %s\n", tallyOf(widths, 6, "widths", byWidth))
-	color.Fprintf(w, "  by name:   %s\n", tallyOf(names, 6, "names", nil))
-	color.Fprintf(w, "  misnamed:  %s whose name does not say the width and seconds apart inside; %s\n", amount(wronglyNamed, todo), paint(quiet, "ebb rename renames them"))
-	color.Fprintf(w, "  made by:   %s\n", tallyOf(makers, 0, "", nil))
-	said := []string{fmt.Sprintf("%s broken, %s short, %s long", amount(wrong[verify.Broken], bad), amount(wrong[verify.Short], bad), amount(wrong[verify.Long], bad))}
+	color.Fprintf(w, "\n%s %s\n", paint(mark, "BIFs beside the "+scope+":"), number(c.bifs))
+	color.Fprintf(w, "  by width:  %s\n", tallyOf(c.widths, 6, "widths", byWidth))
+	color.Fprintf(w, "  by name:   %s\n", tallyOf(c.names, 6, "names", nil))
+	color.Fprintf(w, "  misnamed:  %s whose name does not say the width and seconds apart inside; %s\n", amount(c.wronglyNamed, todo), paint(quiet, "ebb rename renames them"))
+	color.Fprintf(w, "  made by:   %s\n", tallyOf(c.makers, 0, "", nil))
+	said := []string{fmt.Sprintf("%s broken, %s short, %s long", amount(c.wrong[verify.Broken], bad), amount(c.wrong[verify.Short], bad), amount(c.wrong[verify.Long], bad))}
 	for _, fix := range []string{"copy --upgrade", "build --upgrade"} {
 		if found.fixes[fix] > 0 {
 			said = append(said, fix+" replaces "+amount(found.fixes[fix], good))
 		}
 	}
 	color.Fprintf(w, "  wrong:     %s\n", strings.Join(said, "; "))
-	color.Fprintf(w, "             %s hold a single picture, %s of them short for their video\n", amount(single, ""), amount(singleShort, bad))
-	if unknown > 0 {
-		color.Fprintf(w, "             %s\n", paint(quiet, "Emby has no length for the videos of "+plural(unknown, "BIF", "BIFs")+", so those were only checked for whether they can be read"))
+	color.Fprintf(w, "             %s hold a single picture, %s of them short for their video\n", amount(c.single, ""), amount(c.singleShort, bad))
+	if c.unknown > 0 {
+		color.Fprintf(w, "             %s\n", paint(quiet, "Emby has no length for the videos of "+plural(c.unknown, "BIF", "BIFs")+", so those were only checked for whether they can be read"))
 	}
-	if n := wrong[verify.Unopened]; n > 0 {
+	if n := c.wrong[verify.Unopened]; n > 0 {
 		color.Fprintf(w, "  unopened:  %s, as a Mac cannot open a name on a share whose accents are kept as separate characters; %s\n", amount(n, todo), paint(quiet, "run ebb where the files are to read them"))
 	}
-	color.Fprintf(w, "  several:   %s with more than one\n", counted(several, "video", "videos", todo))
+	color.Fprintf(w, "  several:   %s with more than one\n", counted(c.several, "video", "videos", todo))
 
 	var strayBytes int64
 	for _, st := range inv.Strays {
@@ -191,10 +233,10 @@ func writeStats(w io.Writer, f *FlagData, s *sources, inv *inventory.Inventory, 
 	}
 
 	jw := map[string]int{}
-	for width, n := range jfWidths {
+	for width, n := range c.jfWidths {
 		jw[strconv.Itoa(width)] = n
 	}
-	color.Fprintf(w, "\n%s %s %s\n", paint(mark, "Jellyfin has thumbnails of"), number(jfVideos), paint(mark, "of these videos"))
+	color.Fprintf(w, "\n%s %s %s\n", paint(mark, "Jellyfin has thumbnails of"), number(c.jfVideos), paint(mark, "of these videos"))
 	color.Fprintf(w, "  by width:  %s\n", tallyOf(jw, 6, "widths", byWidth))
 	color.Fprintf(w, "  and of %s videos in these libraries' folders that Emby does not have\n", amount(len(inv.JellyfinOnly), todo))
 }

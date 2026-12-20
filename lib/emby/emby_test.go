@@ -154,6 +154,31 @@ func TestTheLengths(t *testing.T) {
 	}
 }
 
+// Each video's width comes by its ID, as its length does, and an ID Emby has nothing for is left out.
+func TestTheWidths(t *testing.T) {
+	t.Parallel()
+
+	db := open(t)
+	libs, err := db.Libraries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	film, found, err := db.ByPath(t.Context(), libs, "/mnt/video/movies/Film (2000)/Film (2000).mkv")
+	if err != nil || !found {
+		t.Fatalf("the film was not found (%v)", err)
+	}
+
+	ids := make([]int64, 0, 1201)
+	ids = append(ids, film.ID)
+	for id := range int64(1200) {
+		ids = append(ids, 10_000+id)
+	}
+	got, err := db.Widths(t.Context(), ids)
+	if err != nil || len(got) != 1 || got[film.ID] != 1920 {
+		t.Errorf("widths %v (%v), want the film's alone, 1920", got, err)
+	}
+}
+
 // A path is within a folder when it is the folder or anything in it, and not merely a name that starts the same.
 func TestWithin(t *testing.T) {
 	t.Parallel()

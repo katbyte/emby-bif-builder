@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **`trickplay` makes thumbnails of videos whose picture changes size partway**, as an advert cut in does, where Jellyfin fails or mistimes them.
+- **`trickplay` makes the videos Jellyfin failed on first.** `--failed-only` makes only those.
+- **`trickplay` remakes thumbnails narrower than Jellyfin is now set to make**, beside the old ones.
+- **`serve` keeps at it, with a web page.** It mends Jellyfin's failures hourly and upgrades Emby's BIFs daily, or as `--every` says.
+- **A container image runs `serve`** with Jellyfin's own ffmpeg: `ghcr.io/katbyte/emby-bif-builder`.
+
 ## 0.2.1 (2026-12-19)
 
 - **`trickplay` leaves videos in a `backdrops` folder**, such as theme videos, which Jellyfin makes no thumbnails of.

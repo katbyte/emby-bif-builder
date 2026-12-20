@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>🌊 ebb</title>
+<script>document.documentElement.dataset.theme = localStorage.getItem('ebb-theme') || 'dark';</script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1f2328; --dim:#59636e; --line:#d1d9e0;
+          --ok:#1a7f37; --mid:#9a6700; --bad:#cf222e; --accent:#0969da; }
+  :root[data-theme="dark"] { --bg:#0d1117; --card:#161b22; --ink:#e6edf3; --dim:#8d96a0; --line:#30363d;
+          --ok:#3fb950; --mid:#d29922; --bad:#f85149; --accent:#4493f8; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:8px 32px; background:var(--card); border-bottom:1px solid var(--line);
+           display:flex; align-items:center; justify-content:space-between; gap:16px; }
+  header .title { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:12px; }
+  header h1 { margin:0; font-size:18px; }
+  header p { margin:0; color:var(--dim); font-size:14px; }
+
+  /* dark-mode toggle: the tide goes out to the moon */
+  .theme { position:relative; flex:none; width:64px; height:30px; border-radius:999px;
+           border:1px solid var(--line); background:var(--bg); cursor:pointer; padding:0; }
+  .theme span { position:absolute; top:50%; transform:translateY(-50%); pointer-events:none; }
+  .theme .sun { left:7px; font-size:13px; }
+  .theme .moon { right:7px; font-size:13px; }
+  .theme .wave { left:5px; font-size:18px; transition:transform .25s ease; }
+  :root[data-theme="dark"] .theme .wave { transform:translate(30px, -50%); }
+
+  main { max-width:1450px; margin:0 auto; padding:24px 32px 80px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; margin-bottom:32px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 18px; }
+  .card h2 { margin:0 0 4px; font-size:16px; color:var(--accent); }
+  .card .big { margin:0 0 6px; font-size:18px; font-weight:600; color:var(--ink); }
+  .card p { margin:0 0 6px; color:var(--dim); font-size:14px; }
+  .card table.mini { width:auto; font-size:14px; margin:0 0 6px; }
+  .card table.mini th, .card table.mini td { padding:1px 0 1px 18px; border:0; }
+  .card table.mini th:first-child, .card table.mini td:first-child { padding-left:0; }
+
+  .pill { display:inline-block; font-size:12px; font-weight:600; padding:1px 10px; border-radius:999px;
+          border:1px solid var(--line); background:var(--bg); margin:0 6px 4px 0; }
+  .pill .c { font-weight:400; color:var(--dim); }
+
+  section { margin-bottom:36px; }
+  section > h2 { font-size:18px; margin:0 0 2px; }
+  section .desc { margin:0 0 10px; color:var(--dim); font-size:14px; max-width:80ch; }
+  .table { background:var(--card); border:1px solid var(--line); border-radius:8px; overflow-x:auto; }
+  table { border-collapse:collapse; width:100%; font-size:14px; }
+  th, td { padding:7px 12px; text-align:right; border-top:1px solid var(--line); white-space:nowrap; }
+  th { border-top:none; color:var(--dim); font-weight:600; font-size:13px; }
+  th:first-child, td:first-child, .left { text-align:left; }
+  td { font-variant-numeric:tabular-nums; }
+  tr.total td { font-weight:700; }
+  th.group { text-align:center; color:var(--ink); }
+  .sep { border-left:1px solid var(--line); }
+  td.why { white-space:normal; color:var(--dim); font-size:13px; min-width:30ch; text-align:left; }
+  td.why.bad { color:var(--bad); }
+
+  .ok { color:var(--ok); font-weight:600; }
+  .mid { color:var(--mid); font-weight:600; }
+  .bad { color:var(--bad); font-weight:600; }
+  .dim { color:var(--dim); }
+  .none { color:var(--dim); font-weight:400; }
+
+  @media (max-width:600px) { header, main { padding-left:16px; padding-right:16px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>🌊 ebb</h1>
+    <p>Emby's BIFs from Jellyfin's thumbnails, and the thumbnails Jellyfin fails on · {{ .Version }}</p>
+  </div>
+  <button class="theme" type="button" aria-label="toggle dark mode" title="toggle dark mode"
+          onclick="var h=document.documentElement,t=h.dataset.theme==='dark'?'light':'dark';h.dataset.theme=t;try{localStorage.setItem('ebb-theme',t)}catch(e){}">
+    <span class="sun">☀️</span><span class="moon">🌙</span><span class="wave">🌊</span>
+  </button>
+</header>
+<main>
+  <div class="cards">
+    <div class="card">
+      <h2>Now</h2>
+      {{ if .Waiting }}
+      <p class="big">Waiting</p>
+      <p>Jellyfin's log is read again {{ when .Next }}</p>
+      {{ else if .Now }}
+      <p class="big">{{ .Now }}</p>
+      <p>{{ if .Total }}<span class="ok">{{ number .Ended }}</span> of {{ number .Total }} done{{ if .Failed }}, <span class="bad">{{ number .Failed }} failed</span>{{ end }} · {{ end }}for {{ ago .Since }}</p>
+      {{ else }}
+      <p class="big">Starting</p>
+      {{ end }}
+      <p>making {{ if .Failures }}only the thumbnails Jellyfin failed on{{ else }}the thumbnails Jellyfin failed on, then the rest it has yet to make{{ end }}, from each hour</p>
+    </div>
+
+    <div class="card">
+      <h2>Library</h2>
+      {{ with .State.Counts }}{{ with .Total }}
+      <p class="big">{{ number .Found }} videos</p>
+      <table class="mini">
+        <tr><th></th><th>should have</th><th>have</th><th>missing</th></tr>
+        <tr><td>BIFs</td><td>{{ number .Found }}</td><td class="ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td></tr>
+        <tr><td>thumbnails</td><td>{{ number .Found }}</td><td class="ok">{{ number .JellyfinFound }}</td><td class="{{ if .NoThumbnails }}mid{{ else }}none{{ end }}">{{ number .NoThumbnails }}</td></tr>
+      </table>
+      <p>{{ number .Films }} films, and {{ number .Episodes }} episodes of {{ number .Shows }} shows{{ if .Gone }}; <span class="bad">{{ number .Gone }}</span> not found{{ end }}</p>
+      {{ end }}{{ else }}
+      <p class="big">Not counted yet</p>
+      {{ end }}
+    </div>
+
+    <div class="card">
+      <h2>Emby's BIFs</h2>
+      {{ with .State.Counts }}
+      <p class="big">{{ number .BIFs }} BIFs</p>
+      <p>{{ range .Widths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
+      {{ else }}
+      <p class="big">Not counted yet</p>
+      {{ end }}
+      <p>upgraded from Jellyfin's thumbnails {{ when .State.LastCopy }}; next {{ when .NextCopy }}, every {{ .Every }}</p>
+    </div>
+
+    <div class="card">
+      <h2>Jellyfin's thumbnails</h2>
+      {{ with .State.Counts }}
+      <p class="big">{{ number .JellyfinVideos }} videos have them</p>
+      <p>{{ range .JellyfinWidths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
+      {{ else }}
+      <p class="big">Not counted yet</p>
+      {{ end }}
+      <p>{{ if .State.Waiting }}Jellyfin has <span class="mid">{{ number .State.Waiting }}</span> more to make, trailers and extras included{{ else }}those with none yet are counted as they are made{{ end }}</p>
+    </div>
+  </div>
+
+  {{ with .State.Counts }}
+  <section>
+    <h2>Libraries</h2>
+    <p class="desc">Films and episodes as they were once Emby's BIFs were last upgraded. A BIF to copy is for a video with none that Jellyfin has thumbnails of; to upgrade, one narrower than Jellyfin's thumbnails, that cannot be read, or holds too few pictures. Thumbnails at {{ .Size }} are as wide as wanted, or as the video when it is narrower; narrower ones could be made again wider.</p>
+    <div class="table">
+      <table>
+        <tr><th colspan="6"></th><th colspan="4" class="group sep">Emby's BIFs</th><th colspan="4" class="group sep">Jellyfin's thumbnails</th></tr>
+        <tr><th>library</th><th>films</th><th>shows</th><th>episodes</th><th>extras</th><th>not found</th>
+          <th class="sep">have</th><th>missing</th><th>to copy</th><th>to upgrade</th>
+          <th class="sep">have</th><th>at {{ .Size }}</th><th>narrower</th><th>missing</th></tr>
+        {{ range .Libraries }}<tr><td>{{ .Name }}</td>{{ template "counts" . }}</tr>{{ end }}
+        {{ with .Total }}<tr class="total"><td>total</td>{{ template "counts" . }}</tr>{{ end }}
+      </table>
+    </div>
+  </section>
+  {{ end }}
+
+  <section>
+    <h2>Rounds</h2>
+    <p class="desc">The latest rounds, newest first. A round making thumbnails that found nothing to do is left out.</p>
+    {{ if .State.Rounds }}
+    <div class="table">
+      <table>
+        <tr><th>what</th><th>began</th><th>took</th><th>made</th><th>replaced</th><th>removed</th><th>failed</th><th>Jellyfin had failed on</th><th>made wider</th><th class="left">trouble</th></tr>
+        {{ range .State.Rounds }}
+        <tr><td>{{ .What }}</td><td>{{ when .Began }}</td><td>{{ took .Began .Ended }}</td>
+          <td class="{{ if .Made }}ok{{ else }}none{{ end }}">{{ number .Made }}</td><td class="{{ if .Replaced }}ok{{ else }}none{{ end }}">{{ number .Replaced }}</td>
+          <td class="none">{{ number .Removed }}</td><td class="{{ if .Failed }}bad{{ else }}none{{ end }}">{{ number .Failed }}</td>
+          <td class="{{ if .Mended }}ok{{ else }}none{{ end }}">{{ number .Mended }}</td><td class="{{ if .Wider }}ok{{ else }}none{{ end }}">{{ number .Wider }}</td><td class="why bad">{{ .Err }}</td></tr>
+        {{ end }}
+      </table>
+    </div>
+    {{ else }}
+    <p class="desc">None yet.</p>
+    {{ end }}
+  </section>
+
+  <section>
+    <h2>Latest changes</h2>
+    <p class="desc">The newest lines of the record: every BIF and set of thumbnails written, replaced or removed.</p>
+    {{ if .Changes }}
+    <div class="table">
+      <table>
+        <tr><th>when</th><th class="left">what</th><th class="left">file</th><th class="left">why</th></tr>
+        {{ range .Changes }}
+        <tr><td class="left">{{ when .When }}</td><td class="left {{ if eq .What "removed" }}mid{{ else }}ok{{ end }}">{{ .What }}</td><td class="left">{{ .Name }}</td><td class="why">{{ .Why }}</td></tr>
+        {{ end }}
+      </table>
+    </div>
+    {{ else }}
+    <p class="desc">None yet.</p>
+    {{ end }}
+  </section>
+</main>
+</body>
+</html>
+{{ define "counts" }}<td>{{ number .Films }}</td><td>{{ number .Shows }}</td><td>{{ number .Episodes }}</td><td>{{ number .Extras }}</td><td class="{{ if .Gone }}bad{{ else }}none{{ end }}">{{ number .Gone }}</td>
+<td class="sep ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td><td class="{{ if .ToCopy }}mid{{ else }}none{{ end }}">{{ number .ToCopy }}</td><td class="{{ if .ToUpgrade }}mid{{ else }}none{{ end }}">{{ number .ToUpgrade }}</td>
+<td class="sep ok">{{ number .JellyfinFound }}</td><td class="ok">{{ number .JellyfinWide }}</td><td class="{{ if .JellyfinNarrow }}mid{{ else }}none{{ end }}">{{ number .JellyfinNarrow }}</td><td class="{{ if .NoThumbnails }}mid{{ else }}none{{ end }}">{{ number .NoThumbnails }}</td>{{ end }}

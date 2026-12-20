@@ -31,6 +31,26 @@ builds:
 archives:
   - formats: [tar.gz]
 
+# ebb serve in a container, with Jellyfin's own ffmpeg: see docs/container.md
+dockers_v2:
+  - images:
+      - ghcr.io/katbyte/emby-bif-builder
+    dockerfile: Dockerfile.goreleaser
+    tags:
+      - '{{ .Tag }}'
+      - 'v{{ .Major }}.{{ .Minor }}'
+      - '{{ if not .Prerelease }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    annotations:
+      org.opencontainers.image.title: '{{ .ProjectName }}'
+      org.opencontainers.image.description: "Emby's BIFs from Jellyfin's thumbnails, and the thumbnails Jellyfin fails on"
+      org.opencontainers.image.source: 'https://github.com/katbyte/emby-bif-builder'
+      org.opencontainers.image.version: '{{ .Version }}'
+      org.opencontainers.image.revision: '{{ .FullCommit }}'
+      org.opencontainers.image.licenses: 'AGPL-3.0-only'
+
 checksum:
   name_template: 'checksums.txt'
 

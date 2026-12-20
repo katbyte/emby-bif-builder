@@ -209,6 +209,13 @@ func (s *Servers) Length(path string, length time.Duration) {
 	s.exec(s.embyDB(), "UPDATE MediaItems SET RunTimeTicks = ? WHERE Path = ?", int64(length/100), path)
 }
 
+// Size says how wide and high Emby read the picture of the video at path, as the servers see it, to be: 1920 by 1080 unless said.
+func (s *Servers) Size(path string, width, height int) {
+	s.t.Helper()
+
+	s.exec(s.embyDB(), "UPDATE MediaItems SET Width = ?, Height = ? WHERE Path = ?", width, height, path)
+}
+
 // video adds an item of this kind and writes a stand-in for its file.
 func (s *Servers) video(kind int, path string) string {
 	s.t.Helper()

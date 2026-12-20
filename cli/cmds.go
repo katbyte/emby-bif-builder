@@ -42,7 +42,7 @@ Complete documentation is available at https://github.com/katbyte/emby-bif-build
 		},
 	})
 
-	root.AddCommand(scanCmd(), copyCmd(), buildCmd(), trickplayCmd(), renameCmd(), lookupCmd(), cleanCmd())
+	root.AddCommand(scanCmd(), copyCmd(), buildCmd(), trickplayCmd(), renameCmd(), lookupCmd(), cleanCmd(), serveCmd())
 
 	if err := configureFlags(root); err != nil {
 		return nil, fmt.Errorf("unable to configure flags: %w", err)

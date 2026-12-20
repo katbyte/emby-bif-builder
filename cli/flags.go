@@ -31,6 +31,13 @@ const (
 	defaultRecord       = "~/.emby-bif-builder-changes.tsv"
 )
 
+// The settings naming the servers' files, as the commands that need them say when one is not set.
+const (
+	embyDBSetting     = "emby-db-path"
+	jellyfinDBSetting = "jf-db-path"
+	trickplaySetting  = "jf-trickplay-path"
+)
+
 // defaultWorkers is how many BIFs are cut at once: one for each processor, as cutting is all picture work and the share is barely waited on.
 var defaultWorkers = runtime.GOMAXPROCS(0)
 
@@ -170,9 +177,11 @@ func loadConfig() error {
 
 	// a settings file spells a setting the way the environment does, less the prefix (JF_DB_PATH for --jf-db-path), and viper only matches a key
 	// spelled as the flag is. Carried across as defaults, they still lose to a flag or the environment.
-	for name := range envNames {
-		if alt := strings.ReplaceAll(name, "-", "_"); alt != name && viper.InConfig(alt) {
-			viper.SetDefault(name, viper.Get(alt))
+	for _, names := range []map[string]string{envNames, serveEnvNames} {
+		for name := range names {
+			if alt := strings.ReplaceAll(name, "-", "_"); alt != name && viper.InConfig(alt) {
+				viper.SetDefault(name, viper.Get(alt))
+			}
 		}
 	}
 

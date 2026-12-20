@@ -41,9 +41,9 @@ type sources struct {
 // open opens what the settings name. Emby's database is always needed; Jellyfin's, and its trickplay folder, only when jellyfin says so, and are
 // otherwise opened if they are set.
 func (f *FlagData) open(ctx context.Context, jellyfinNeeded bool) (*sources, error) {
-	settings := map[string]string{"emby-db-path": f.EmbyDB}
+	settings := map[string]string{embyDBSetting: f.EmbyDB}
 	if jellyfinNeeded {
-		settings["jf-db-path"], settings["jf-trickplay-path"] = f.JellyfinDB, f.Trickplay
+		settings[jellyfinDBSetting], settings[trickplaySetting] = f.JellyfinDB, f.Trickplay
 	}
 	if err := need(settings); err != nil {
 		return nil, err
@@ -56,13 +56,13 @@ func (f *FlagData) open(ctx context.Context, jellyfinNeeded bool) (*sources, err
 
 	s := &sources{trickplay: home(f.Trickplay), paths: m}
 	if s.emby, err = emby.Open(ctx, home(f.EmbyDB)); err != nil {
-		return nil, fmt.Errorf("--emby-db-path (%s): %w", envNames["emby-db-path"], err)
+		return nil, fmt.Errorf("--emby-db-path (%s): %w", envNames[embyDBSetting], err)
 	}
 	if f.JellyfinDB != "" {
 		if s.jellyfin, err = jellyfin.Open(ctx, home(f.JellyfinDB)); err != nil {
 			s.close()
 
-			return nil, fmt.Errorf("--jf-db-path (%s): %w", envNames["jf-db-path"], err)
+			return nil, fmt.Errorf("--jf-db-path (%s): %w", envNames[jellyfinDBSetting], err)
 		}
 	}
 
@@ -235,6 +235,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 
 			ended++
 			t.failed++
+			liveOf(ctx).count(ended, len(doing), t.failed)
 			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(s.Video.Local)), paint(bad, err.Error()), where(s, s.Target))
 
 			return nil
@@ -250,6 +251,7 @@ func carryOut(ctx context.Context, steps []plan.Step, workers, limit int, dry bo
 		defer t.mu.Unlock()
 
 		ended++
+		defer func() { liveOf(ctx).count(ended, len(doing), t.failed) }()
 		if len(changes) == 0 {
 			t.failed++
 			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(target)), paint(bad, err.Error()), where(s, target))

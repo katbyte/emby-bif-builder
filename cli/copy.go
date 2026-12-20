@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 
 	"github.com/katbyte/emby-bif-builder/lib/bif"
 	"github.com/katbyte/emby-bif-builder/lib/plan"
@@ -41,7 +42,7 @@ so Emby never reads half of one. Every BIF written, replaced or removed is added
 			dry, _ := cmd.Flags().GetBool("dry-run")
 			limit, _ := cmd.Flags().GetInt("limit")
 
-			return runCopy(cmd, GetFlags(), upgrade, dry, limit)
+			return runCopy(cmd, GetFlags(), copyRun{upgrade: upgrade, dry: dry, limit: limit})
 		},
 	}
 
@@ -58,54 +59,97 @@ func runFlags(cmd *cobra.Command, upgrade string) {
 }
 
 // runCopy makes BIFs from Jellyfin's thumbnails.
-func runCopy(cmd *cobra.Command, f *FlagData, upgrade, dry bool, limit int) error {
-	if err := f.check(); err != nil {
-		return err
-	}
-	naming, err := f.naming()
-	if err != nil {
-		return err
-	}
-
+func runCopy(cmd *cobra.Command, f *FlagData, r copyRun) error {
 	ctx, stop := signals(cmd)
 	defer stop()
 
-	s, err := f.open(ctx, true)
+	t, _, err := copyBIFs(ctx, f, cmd.ErrOrStderr(), r)
 	if err != nil {
 		return err
 	}
-	defer s.close()
-
-	inv, err := f.take(ctx, s, cmd.ErrOrStderr())
-	if err != nil {
-		return err
-	}
-
-	if err := s.checkSheets(ctx, f, inv, cmd.ErrOrStderr()); err != nil {
-		return fmt.Errorf("stopped: %w", err)
-	}
-
-	var steps []plan.Step
-	for _, v := range inv.Videos {
-		if f.inScope(v) && v.Jellyfin != nil {
-			steps = append(steps, plan.Copy(v, plan.CopyOptions{Naming: naming, Upgrade: upgrade, Changed: s.changed}))
-		}
-	}
-	cout.Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
-
-	rec, err := f.record(dry)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rec.Close() }()
-
-	t := carryOut(ctx, steps, f.Workers, limit, dry, job{write: s.cut, from: s.cutFrom}, rec)
-	t.say(dry, rec)
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("stopped: %w", err)
 	}
 
 	return t.err()
+}
+
+// copyRun is how copy is to run: whether to upgrade, a dry run, at most how many, and whether to count what there is once done, as scan does.
+type copyRun struct {
+	upgrade, dry bool
+	limit        int
+	count        bool
+}
+
+// copyBIFs makes BIFs from Jellyfin's thumbnails and says the totals, returning what it did and, when asked, the counts of what there is once done.
+func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tally, *tallies, error) {
+	if err := f.check(); err != nil {
+		return nil, nil, err
+	}
+	naming, err := f.naming()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	s, err := f.open(ctx, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer s.close()
+
+	inv, err := f.take(ctx, s, out)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := s.checkSheets(ctx, f, inv, out); err != nil {
+		return nil, nil, fmt.Errorf("stopped: %w", err)
+	}
+
+	var steps []plan.Step
+	for _, v := range inv.Videos {
+		if f.inScope(v) && v.Jellyfin != nil {
+			steps = append(steps, plan.Copy(v, plan.CopyOptions{Naming: naming, Upgrade: r.upgrade, Changed: s.changed}))
+		}
+	}
+	cout.Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
+
+	rec, err := f.record(r.dry)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = rec.Close() }()
+
+	t := carryOut(ctx, steps, f.Workers, r.limit, r.dry, job{write: s.cut, from: s.cutFrom}, rec)
+	t.say(r.dry, rec)
+	if !r.count || ctx.Err() != nil {
+		return t, nil, nil
+	}
+
+	// the folders are read again when BIFs went in or out, so the counts are of what is there now
+	changed := t.removed
+	for _, n := range t.done {
+		changed += n
+	}
+	if !r.dry && changed > 0 {
+		if inv, err = f.take(ctx, s, out); err != nil {
+			return t, nil, err
+		}
+	}
+
+	// how wide each video is says whether Jellyfin's thumbnails of it could be wider
+	var ids []int64
+	for _, v := range inv.Videos {
+		if v.Jellyfin != nil && v.Found && f.inScope(v) {
+			ids = append(ids, v.ID)
+		}
+	}
+	widths, err := s.emby.Widths(ctx, ids)
+	if err != nil {
+		return t, nil, err
+	}
+
+	return t, countUp(f, s, inv, nil, widths), nil
 }
 
 // cutFrom is the set of Jellyfin's thumbnails a step's BIF is cut from, as the line that starts it says.

@@ -272,6 +272,35 @@ func (d *DB) Lengths(ctx context.Context, ids []int64) (map[int64]time.Duration,
 	return lengths, nil
 }
 
+// Widths is how wide Emby read each of these videos' pictures to be, by ID, asked for as Lengths asks. A video Emby has no width for is left out.
+func (d *DB) Widths(ctx context.Context, ids []int64) (map[int64]int, error) {
+	widths := make(map[int64]int, len(ids))
+	for batch := range slices.Chunk(ids, lengthsAtOnce) {
+		args := make([]any, 0, len(batch))
+		for _, id := range batch {
+			args = append(args, id)
+		}
+
+		got := map[int64]int{}
+		each := func(rows *sql.Rows) error {
+			var id int64
+			var width int
+			if err := rows.Scan(&id, &width); err != nil {
+				return err
+			}
+			got[id] = width
+
+			return nil
+		}
+		if err := d.db.Rows(ctx, func() { clear(got) }, each, "SELECT Id, Width FROM MediaItems WHERE Width > 0 AND Id IN (?"+strings.Repeat(", ?", len(args)-1)+")", args...); err != nil {
+			return nil, fmt.Errorf("reading how wide Emby's videos are: %w", err)
+		}
+		maps.Copy(widths, got)
+	}
+
+	return widths, nil
+}
+
 // LibraryOf is the name of the library whose folder holds the path, the one deepest in when folders nest, or "" for none.
 func LibraryOf(libs []Library, path string) string {
 	best, depth := "", -1

@@ -2,7 +2,10 @@ package ffmpeg_test
 
 import (
 	"bytes"
+	"fmt"
 	"image/jpeg"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -62,7 +65,8 @@ func TestWhichPicturesGoOnTheCard(t *testing.T) {
 	}
 }
 
-// ffmpeg is told what Jellyfin tells it, as Jellyfin's own log has it for these videos, but for the program and the folder written to.
+// ffmpeg is told what Jellyfin tells it, as Jellyfin's own log has it for these videos, but for the program, the folder written to, and keeping
+// going on the processor where the picture changes size.
 func TestJellyfinsCommand(t *testing.T) {
 	t.Parallel()
 
@@ -102,6 +106,14 @@ func TestJellyfinsCommand(t *testing.T) {
 			t.Errorf("%s: written to %s, want out/%%08d.jpg", c.name, got[len(got)-1])
 		}
 		got = slices.DeleteFunc(got[:len(got)-1], func(a string) bool { return a == "-hide_banner" || a == "-nostdin" })
+
+		// ebb's own, on the processor alone, so a picture that changes size partway is taken past the change
+		at := slices.Index(got, "-reinit_filter")
+		if onCard := c.hwaccel == ffmpeg.CUDA && c.stream.OnCard(); onCard != (at < 0) || at >= 0 && got[at+1] != "0" {
+			t.Errorf("%s: told -reinit_filter at %d, want it set to 0 on the processor alone: %q", c.name, at, got)
+		} else if at >= 0 {
+			got = slices.Delete(got, at, at+2)
+		}
 
 		// the logged command split where Jellyfin's quotes do not hold a space
 		want := strings.Fields(strings.NewReplacer(" - ", "\x00-\x00", "Cold Case", "Cold\x00Case", "Little Bear", "Little\x00Bear").Replace(c.logged))
@@ -152,4 +164,68 @@ func TestJellyfinFrames(t *testing.T) {
 			t.Errorf("thumbnail %d was taken %.1f seconds in, want %.0f", k, at, want)
 		}
 	}
+}
+
+// A video whose picture changes size partway, as an advert cut into a recording does, is taken past the change: each thumbnail the size it began
+// at and ten seconds after the last. Jellyfin's own way fails at the change with one thread to decode with, and takes the rest at the wrong times
+// with more. A test without ffmpeg is skipped.
+func TestJellyfinFramesPastAChangeInSize(t *testing.T) {
+	t.Parallel()
+
+	video := changing(t)
+	for _, threads := range []int{1, 6} {
+		o := options()
+		o.Threads = threads
+		frames, err := ffmpeg.JellyfinFrames(t.Context(), o, video, ffmpeg.Stream{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, AspectRatio: "16:9", FrameRate: 25})
+		if err != nil {
+			t.Fatalf("%d threads: %v", threads, err)
+		}
+		if len(frames) != 6 {
+			t.Fatalf("%d threads took %d thumbnails of 55 seconds, want 6", threads, len(frames))
+		}
+
+		first := when(t, frames[0])
+		for k, f := range frames {
+			cfg, err := jpeg.DecodeConfig(bytes.NewReader(f))
+			if err != nil || cfg.Width != 640 || cfg.Height != 360 {
+				t.Errorf("%d threads: thumbnail %d is %dx%d (%v), want 640x360", threads, k, cfg.Width, cfg.Height, err)
+			}
+			if at, want := when(t, f)-first, float64(k*10); at < want-1 || at > want+1 {
+				t.Errorf("%d threads: thumbnail %d was taken %.1f seconds after the first, want %.0f", threads, k, at, want)
+			}
+		}
+	}
+}
+
+// changing makes a 55-second video that gets brighter by the second, 1280x720 for 25 seconds and then 854x480, as a recording with an advert cut
+// in can be. A test without ffmpeg to make one is skipped.
+func changing(t *testing.T) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg is not installed")
+	}
+
+	dir := t.TempDir()
+	parts := make([]string, 0, 2)
+	for _, p := range []struct {
+		size          string
+		from, seconds int
+	}{{"1280x720", 0, 25}, {"854x480", 25, 30}} {
+		part := filepath.Join(dir, p.size+".ts")
+		src := fmt.Sprintf("color=c=black:size=%s:rate=25:duration=%d,format=yuv420p,geq=lum='16+(T+%d)*%d':cb=128:cr=128,setsar=1", p.size, p.seconds, p.from, brightness)
+		out, err := exec.CommandContext(t.Context(), "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", src, "-c:v", "libx264", "-g", "50", "-pix_fmt", "yuv420p", part).CombinedOutput() //nolint:gosec // the test's own clip, made in its own folder
+		if err != nil {
+			t.Fatalf("making the clip: %v: %s", err, out)
+		}
+		parts = append(parts, part)
+	}
+
+	path := filepath.Join(dir, "changing.mkv")
+	out, err := exec.CommandContext(t.Context(), "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "concat:"+strings.Join(parts, "|"), "-c", "copy", path).CombinedOutput() //nolint:gosec // the test's own clips, joined in their own folder
+	if err != nil {
+		t.Fatalf("joining the clips: %v: %s", err, out)
+	}
+
+	return path
 }
