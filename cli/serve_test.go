@@ -126,7 +126,7 @@ func TestServeWithNothingCounted(t *testing.T) {
 	page = httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584", "Jellyfin is making <span class=\"ink\">Now.mkv</span>", "<span class=\"ok\">64</span> in the last hour, 929 in the last day", "cancelled after 4h 19m"} {
+	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584", "<h2>Jellyfin making now</h2>", "<td class=\"name\">Now.mkv</td>", "<td class=\"ok\">64</td><td>929</td><td>cancelled "} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -293,7 +293,7 @@ func TestThePageShowsTheBacklogAndFailures(t *testing.T) {
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"Thumbnails: waiting", "BIFs: starting", "makes about <span class=\"ok\">160</span> an hour", "as the count falls", "<h2>Backlog</h2>", "fell about 300 a day over the last 2 days", "9,000 waiting</title>", "Show - 01x01 - Broken.mkv", "ffmpeg &lt;stopped&gt;"} {
+	for _, want := range []string{"Thumbnails: waiting", "BIFs: starting", "ebb <span class=\"ok\">160</span>", "all made</td><td>around", "<h2>Backlog</h2>", "fell about 300 a day over the last 2 days", "9,000 waiting</title>", "Show - 01x01 - Broken.mkv", "ffmpeg &lt;stopped&gt;"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
@@ -332,7 +332,7 @@ func TestServeFindsIncompleteThumbnails(t *testing.T) {
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	body := page.Body.String()
-	for _, want := range []string{"6 sets checked", "1 missing sheets", "1 short", "1</span> held back", "so 1 videos are held back", "<h2>Incomplete thumbnails</h2>", "its sheet is not there", "where Jellyfin has the video as 1h 00m long"} {
+	for _, want := range []string{"1 missing sheets", "1 short", "1</span> held back", "so 1 videos are held back", "<h2>Incomplete thumbnails</h2>", "its sheet is not there", "where Jellyfin has the video as 1h 00m long"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}

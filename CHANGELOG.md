@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The Jellyfin card is short again,** and what Jellyfin is making has its own table above ebb's.
+
 ## 0.3.4 (2026-12-19)
 
 - **The page says how long each step has left,** and what Jellyfin is making itself, which now counts toward the finish date.

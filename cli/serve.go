@@ -1060,14 +1060,24 @@ var pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{
 
 		return t.Local().Format("Mon 2 Jan 15:04")
 	},
-	"date":   func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
-	"took":   func(a, b time.Time) string { return verify.Length(b.Sub(a)) },
-	"ago":    func(t time.Time) string { return verify.Length(time.Since(t)) },
-	"length": verify.Length,
-	"about":  about,
-	"name":   filepath.Base,
-	"lower":  strings.ToLower,
+	"date":  func(t time.Time) string { return t.Local().Format("Mon 2 Jan 2006") },
+	"took":  func(a, b time.Time) string { return verify.Length(b.Sub(a)) },
+	"ago":   func(t time.Time) string { return verify.Length(time.Since(t)) },
+	"about": about,
+	"short": shortWhen,
+	"month": func(t time.Time) string { return t.Local().Format("Jan 2006") },
+	"name":  filepath.Base,
+	"lower": strings.ToLower,
 }).Parse(pageHTML))
+
+// shortWhen is a time within a week or so as the page gives it in a narrow column: "Sat 21:51", or "2 Jan 21:51" further off.
+func shortWhen(t time.Time) string {
+	if d := time.Since(t); d > 6*24*time.Hour || d < -6*24*time.Hour {
+		return t.Local().Format("2 Jan 15:04")
+	}
+
+	return t.Local().Format("Mon 15:04")
+}
 
 // about is roughly how long something will take, as the page gives it: "40 minutes", "6 hours", "9 months".
 func about(d time.Duration) string {

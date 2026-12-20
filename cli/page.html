@@ -37,6 +37,8 @@
   .card table.mini { width:auto; font-size:14px; margin:0 0 6px; }
   .card table.mini th, .card table.mini td { padding:1px 0 1px 18px; border:0; }
   .card table.mini th:first-child, .card table.mini td:first-child { padding-left:0; }
+  .card table.facts td { text-align:left; white-space:normal; color:var(--dim); }
+  .card table.facts td:first-child { white-space:nowrap; }
 
   .pill { display:inline-block; font-size:12px; font-weight:600; padding:1px 10px; border-radius:999px;
           border:1px solid var(--line); background:var(--bg); margin:0 6px 4px 0; }
@@ -142,13 +144,27 @@
       {{ else }}
       <p class="big">Reading Jellyfin</p>
       {{ end }}{{ end }}
-      {{ with .State.Counts }}{{ if .Sets }}<p>{{ number .Sets }} sets checked: {{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</p>{{ end }}{{ end }}
-      <p>{{ if .State.Waiting }}Jellyfin has <span class="mid">{{ number .State.Waiting }}</span> more to make, trailers and extras included{{ else }}those with none yet are counted as they are made{{ end }}</p>
-      {{ with .Jellyfin }}{{ if .Known }}<p>Jellyfin {{ if .Making }}is making <span class="ink">{{ name .Video }}</span>, for {{ ago .Since }}{{ else }}is making none now{{ end }}{{ if .Day }}; it made <span class="ok">{{ number .Hour }}</span> in the last hour, {{ number .Day }} in the last day{{ end }}</p>
-      {{ if or .How (not .Next.IsZero) }}<p>its own task {{ if .How }}last ended {{ when .Ended }}, {{ lower .How }} after {{ length .Took }}{{ end }}{{ if not .Next.IsZero }}{{ if .How }}; {{ end }}next runs {{ when .Next }}{{ end }}</p>{{ end }}{{ end }}{{ end }}
-      {{ with .Pace }}{{ if or .PerHour .Jellyfin }}<p>ebb makes about <span class="ok">{{ number .PerHour }}</span> an hour{{ if .Jellyfin }}, and Jellyfin made about <span class="ok">{{ number .Jellyfin }}</span> an hour over the last day{{ end }}{{ if not .Done.IsZero }}; all made around <span class="ink">{{ date .Done }}</span>{{ if .Fall }}, as the count falls{{ else }} at that pace{{ end }}{{ end }}</p>{{ end }}{{ end }}
+      <table class="mini facts">
+        {{ if .State.Waiting }}<tr><td>to make</td><td><span class="mid">{{ number .State.Waiting }}</span></td></tr>{{ end }}
+        {{ with .Pace }}{{ if or .PerHour .Jellyfin }}<tr><td>an hour</td><td>ebb <span class="ok">{{ number .PerHour }}</span>, Jellyfin <span class="ok">{{ number .Jellyfin }}</span></td></tr>{{ end }}
+        {{ if not .Done.IsZero }}<tr><td>all made</td><td>around <span class="ink">{{ month .Done }}</span></td></tr>{{ end }}{{ end }}
+        {{ with .State.Counts }}{{ if .Sets }}<tr><td>sets</td><td>{{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</td></tr>{{ end }}{{ end }}
+      </table>
     </div>
   </div>
+
+  {{ with .Jellyfin }}{{ if .Known }}
+  <section>
+    <h2>Jellyfin making now</h2>
+    <p class="desc">What Jellyfin is making of its own, as its log says.</p>
+    <div class="table">
+      <table>
+        <tr><th class="left">video</th><th>for</th><th>last hour</th><th>last day</th><th>its task</th><th>next run</th></tr>
+        <tr><td class="name">{{ if .Making }}{{ name .Video }}{{ else }}<span class="none">none</span>{{ end }}</td><td>{{ if .Making }}{{ ago .Since }}{{ end }}</td><td class="{{ if .Hour }}ok{{ else }}none{{ end }}">{{ number .Hour }}</td><td>{{ number .Day }}</td><td>{{ if .How }}{{ lower .How }} {{ short .Ended }}{{ end }}</td><td>{{ if not .Next.IsZero }}{{ short .Next }}{{ end }}</td></tr>
+      </table>
+    </div>
+  </section>
+  {{ end }}{{ end }}
 
   {{ if .Working }}
   <section>
