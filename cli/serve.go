@@ -800,6 +800,7 @@ func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) 
 	sv.state.Jellyfin = &pageJellyfin{Videos: have, Widths: sv.widths(jw), When: time.Now()}
 	if !sv.set.failedOnly {
 		sv.state.Waiting, sv.state.Unfound, sv.state.Films, sv.state.UnfoundFilms = found.waiting-unfound, unfound, films, unfoundFilms
+		sv.state.Counts = fromNow(sv.state.Counts, films)
 		sv.state.History = daily(sv.state.History, time.Now(), sv.state.Waiting)
 		sv.freshAt, sv.freshFilmsAt = fresh, freshFilms
 	}
@@ -1497,7 +1498,7 @@ type pageTrickplays struct {
 }
 
 // trickplaysNow is the films and episodes with Jellyfin's thumbnails and without, as the last round upgrading BIFs counted them, moved on by how
-// many fewer Jellyfin's database has none of since and by ebb's sets it has yet to find. Counts kept by an older ebb are not moved.
+// many fewer Jellyfin's database has none of since and by ebb's sets it has yet to find. Counts with no films and episodes waiting are not moved.
 func trickplaysNow(c *pageCounts, s pageState) pageTrickplays {
 	t := c.Total
 	missing := t.NoThumbnails()
@@ -1506,6 +1507,20 @@ func trickplaysNow(c *pageCounts, s pageState) pageTrickplays {
 	}
 
 	return pageTrickplays{Have: t.Found() - missing, Missing: missing}
+}
+
+// fromNow gives counts kept by an older ebb, which lack how many films and episodes were waiting as they were taken, that number as it is now, so
+// the Library card's trickplays move on from here rather than stand still until the next round upgrading BIFs. Others are left as they are.
+func fromNow(c *pageCounts, films int) *pageCounts {
+	if c == nil || c.Films > 0 {
+		return c
+	}
+
+	// the page reads the counts it was handed without the lock, so they are copied rather than changed
+	moved := *c
+	moved.Films = films
+
+	return &moved
 }
 
 // pagePace is how fast the thumbnails are made, and about when Jellyfin will have them all.

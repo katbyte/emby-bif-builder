@@ -696,15 +696,33 @@ func TestTheTaskButtons(t *testing.T) {
 }
 
 // The Library card's trickplays move on from the last count as Jellyfin's database has fewer to make, and with the sets ebb made that Jellyfin has
-// yet to find. Counts kept by an older ebb stay as they are.
+// yet to find. Counts kept by an older ebb move on from the first hourly read after.
 func TestTheTrickplaysMoveOn(t *testing.T) {
 	c := &pageCounts{Total: pageLibrary{With: 900, Without: 100, JellyfinFound: 400}, Films: 600}
 	if got := trickplaysNow(c, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 480 || got.Missing != 520 {
 		t.Errorf("the trickplays are %+v, want 480 have and 520 missing: 50 made by Jellyfin and 30 by ebb", got)
 	}
-	c.Films = 0
-	if got := trickplaysNow(c, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 400 || got.Missing != 600 {
-		t.Errorf("from an older ebb's counts the trickplays are %+v, want them as counted", got)
+	if got := fromNow(c, 550); got != c {
+		t.Errorf("counts that have films waiting were changed: %+v", got)
+	}
+
+	old := &pageCounts{Total: c.Total}
+	if got := trickplaysNow(old, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 400 || got.Missing != 600 {
+		t.Errorf("from an older ebb's counts before an hourly read the trickplays are %+v, want them as counted", got)
+	}
+
+	moved := fromNow(old, 550)
+	if old.Films != 0 {
+		t.Error("the counts the page may be reading were changed in place")
+	}
+	if got := trickplaysNow(moved, pageState{Films: 550, UnfoundFilms: 30}); got.Have != 430 || got.Missing != 570 {
+		t.Errorf("from an older ebb's counts after an hourly read the trickplays are %+v, want 430 have and 570 missing: the 30 ebb made", got)
+	}
+	if got := trickplaysNow(moved, pageState{Films: 500, UnfoundFilms: 40}); got.Have != 490 || got.Missing != 510 {
+		t.Errorf("an hour later the trickplays are %+v, want 490 have and 510 missing: 50 more found by Jellyfin and 10 more made by ebb", got)
+	}
+	if got := fromNow(nil, 550); got != nil {
+		t.Errorf("no counts became %+v", got)
 	}
 }
 

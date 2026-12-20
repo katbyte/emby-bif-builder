@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The Library card's trickplays move straight after an upgrade,** not from the next round of BIFs.
+
 ## 0.3.5 (2026-12-20)
 
 - **The Jellyfin card is short again,** and what Jellyfin is making has its own table above ebb's.
