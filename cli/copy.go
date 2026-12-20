@@ -192,10 +192,10 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 // counts is what there is, as serve's page shows it: the counts scan ends with, the sets of Jellyfin's thumbnails checked and those found
 // incomplete, and how many videos were held back for them.
 func (s *sources) counts(ctx context.Context, f *FlagData, inv *inventory.Inventory, sets int, bad map[string]badSet, held int) (*tallies, error) {
-	// how wide each video is says whether Jellyfin's thumbnails of it could be wider
+	// how wide each video is says whether its BIF and Jellyfin's thumbnails of it could be wider
 	var ids []int64
 	for _, v := range inv.Videos {
-		if v.Jellyfin != nil && v.Found && f.inScope(v) {
+		if (v.Jellyfin != nil || len(v.BIFs) > 0) && v.Found && f.inScope(v) {
 			ids = append(ids, v.ID)
 		}
 	}

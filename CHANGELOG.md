@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **The Jellyfin card is short again,** and what Jellyfin is making has its own table above ebb's.
+- **The Library card counts the BIFs and thumbnails that could be wider.**
 
 ## 0.3.4 (2026-12-19)
 

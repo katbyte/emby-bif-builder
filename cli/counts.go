@@ -23,8 +23,9 @@ type libraryCounts struct {
 	jellyfin, copyable, upgradable int
 	gone                           int
 	// jellyfinFound is the videos Jellyfin has thumbnails of that are found, to set against those with a BIF, and jellyfinNarrow those of them
-	// whose thumbnails are narrower than --size and the video both, so could be made again wider.
+	// whose thumbnails are narrower than --size and the video both, so could be made again wider. narrow is the same of the videos' BIFs.
 	jellyfinFound, jellyfinNarrow int
+	narrow                        int
 }
 
 // libraryLine is a library's name and its line of the table.
@@ -89,6 +90,19 @@ func countUp(f *FlagData, s *sources, inv *inventory.Inventory, lengths map[int6
 			lib.without++
 		}
 
+		// as wide as they can be is --size, or the video when that is narrower, a pixel less for an odd width
+		want := f.Size
+		if w := widths[v.ID]; w > 0 && w < want {
+			want = w
+		}
+		widest := 0
+		for _, b := range v.BIFs {
+			widest = max(widest, b.Info.Width)
+		}
+		if widths != nil && v.Err == nil && v.Found && widest > 0 && widest < want-1 {
+			lib.narrow++
+		}
+
 		c.bifs += len(v.BIFs)
 		if len(v.BIFs) > 1 {
 			c.several++
@@ -128,12 +142,6 @@ func countUp(f *FlagData, s *sources, inv *inventory.Inventory, lengths map[int6
 		lib.jellyfin++
 		if v.Err == nil && v.Found {
 			lib.jellyfinFound++
-
-			// Jellyfin makes them as wide as it is set to, or as the video when that is narrower, a pixel less for an odd width
-			want := f.Size
-			if w := widths[v.ID]; w > 0 && w < want {
-				want = w
-			}
 			if widths != nil && jf.Width < want-1 {
 				lib.jellyfinNarrow++
 			}
@@ -162,7 +170,7 @@ func countUp(f *FlagData, s *sources, inv *inventory.Inventory, lengths map[int6
 		t.films, t.shows, t.episodes, t.extras = t.films+lib.films, t.shows+lib.shows, t.episodes+lib.episodes, t.extras+lib.extras
 		t.with, t.without, t.gone = t.with+lib.with, t.without+lib.without, t.gone+lib.gone
 		t.jellyfin, t.copyable, t.upgradable = t.jellyfin+lib.jellyfin, t.copyable+lib.copyable, t.upgradable+lib.upgradable
-		t.jellyfinFound, t.jellyfinNarrow = t.jellyfinFound+lib.jellyfinFound, t.jellyfinNarrow+lib.jellyfinNarrow
+		t.jellyfinFound, t.jellyfinNarrow, t.narrow = t.jellyfinFound+lib.jellyfinFound, t.jellyfinNarrow+lib.jellyfinNarrow, t.narrow+lib.narrow
 	}
 
 	return c

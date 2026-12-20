@@ -491,9 +491,12 @@ type pageLibrary struct {
 	Jellyfin  int    `json:"jellyfin"`
 	ToCopy    int    `json:"to_copy"`
 	ToUpgrade int    `json:"to_upgrade"`
+	// Narrow is the videos whose BIF could be cut again wider, when NarrowCounted: counts kept by an older ebb lack it until the next round.
 	// JellyfinFound is the videos found that Jellyfin has thumbnails of, and JellyfinNarrow those of them that could be made again wider.
-	JellyfinFound  int `json:"jellyfin_found"`
-	JellyfinNarrow int `json:"jellyfin_narrow"`
+	Narrow         int  `json:"narrow"`
+	NarrowCounted  bool `json:"narrow_counted"`
+	JellyfinFound  int  `json:"jellyfin_found"`
+	JellyfinNarrow int  `json:"jellyfin_narrow"`
 }
 
 // JellyfinWide is the videos found whose thumbnails are as wide as they can be.
@@ -950,7 +953,7 @@ func (sv *server) widths(widths map[string]int) []pageCount {
 
 func (sv *server) pageCounts(c *tallies) *pageCounts {
 	line := func(name string, l libraryCounts) pageLibrary {
-		return pageLibrary{Name: name, Films: l.films, Shows: l.shows, Episodes: l.episodes, Extras: l.extras, With: l.with, Without: l.without, Gone: l.gone, Jellyfin: l.jellyfin, ToCopy: l.copyable, ToUpgrade: l.upgradable, JellyfinFound: l.jellyfinFound, JellyfinNarrow: l.jellyfinNarrow}
+		return pageLibrary{Name: name, Films: l.films, Shows: l.shows, Episodes: l.episodes, Extras: l.extras, With: l.with, Without: l.without, Gone: l.gone, Jellyfin: l.jellyfin, ToCopy: l.copyable, ToUpgrade: l.upgradable, Narrow: l.narrow, NarrowCounted: true, JellyfinFound: l.jellyfinFound, JellyfinNarrow: l.jellyfinNarrow}
 	}
 	p := &pageCounts{Total: line("total", c.total), BIFs: c.bifs, Widths: sv.widths(c.widths), JellyfinVideos: c.jfVideos, Size: sv.f.Size}
 	for _, l := range c.libraries {

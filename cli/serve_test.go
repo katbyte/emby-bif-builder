@@ -79,6 +79,10 @@ func TestServeUpgradesAndShowsThePage(t *testing.T) {
 	if tot := c.Total; tot.Found() != 6 || tot.JellyfinFound != 5 || tot.NoThumbnails() != 1 || tot.JellyfinNarrow != 4 || tot.JellyfinWide() != 1 {
 		t.Errorf("%d found, %d with Jellyfin's thumbnails (%d narrower) and %d without, want 6, 5 (4) and 1", tot.Found(), tot.JellyfinFound, tot.JellyfinNarrow, tot.NoThumbnails())
 	}
+	// the episodes' BIFs are cut from their narrow thumbnails, so are as narrow, and wait on the thumbnails being made wider
+	if n := c.Total.Narrow; n != 4 {
+		t.Errorf("%d BIFs could be wider, want the 4 cut from narrow thumbnails", n)
+	}
 
 	// a restart reads the counts and rounds back, and keeps to the schedule
 	again := newServer(sv.f, sv.set)
@@ -565,5 +569,24 @@ func TestThePaceCountsJellyfin(t *testing.T) {
 	p := pace(pageState{Waiting: 1200}, now, 40, 24*60)
 	if p.PerHour != 40 || p.Jellyfin != 60 || !p.Done.Equal(now.Add(12*time.Hour)) {
 		t.Errorf("the pace is %+v, want ebb's 40 and Jellyfin's 60 an hour, done in 12 hours", p)
+	}
+}
+
+// Counts kept by an older ebb have no count of BIFs that could be wider, so the page says it is still to come rather than none.
+func TestOldCountsLackTheUpgrades(t *testing.T) {
+	sv := newServer(&FlagData{Record: filepath.Join(t.TempDir(), "none.tsv")}, serving{every: 24 * time.Hour})
+	sv.state.Counts = &pageCounts{Total: pageLibrary{With: 5, Without: 1}, Libraries: []pageLibrary{{Name: "TV", With: 5, Without: 1}}}
+
+	page := httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if body := page.Body.String(); strings.Count(body, `title="counted at the next BIF round">…</td>`) != 3 {
+		t.Errorf("the page does not say on the card, the library and the total that the upgrades are still to be counted:\n%s", body)
+	}
+
+	sv.state.Counts.Total.Narrow, sv.state.Counts.Total.NarrowCounted = 3, true
+	page = httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if body := page.Body.String(); !strings.Contains(body, `<td class="mid">3</td></tr>`) {
+		t.Error("the page does not give the 3 BIFs that could be wider")
 	}
 }
