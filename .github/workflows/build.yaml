@@ -10,6 +10,8 @@ on:
       - '**.go'
       - 'vendor/**'
       - '.github/workflows/**'
+      - 'Dockerfile'
+      - '.dockerignore'
 
 permissions:
   contents: read
@@ -31,3 +33,21 @@ jobs:
         run: |
           go build -ldflags "-X github.com/katbyte/go-kt/version.Version=ci" -o ebb .
           ./ebb version | grep -F 'ebb ci'
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # from Google's mirror of Docker Hub, which the Dockerfile names, and from Docker Hub itself when the mirror gives nothing: Docker Hub turns a
+      # runner away once its shared address has pulled too much, so it is the one asked second
+      - run: |
+          docker build --build-arg VERSION=ci --build-arg COMMIT="${GITHUB_SHA::7}" -t ebb . ||
+            docker build --build-arg REGISTRY=docker.io/library --build-arg VERSION=ci --build-arg COMMIT="${GITHUB_SHA::7}" -t ebb .
+      # the version the image reports is the one the build was given, and the ffmpeg it runs is Jellyfin's: a build that reports dev has lost its
+      # -X flags, and one whose ffmpeg will not start has lost its libraries
+      - name: smoke test the image
+        run: |
+          docker run --rm ebb version | grep -F 'ebb ci'
+          docker run --rm --entrypoint ffmpeg ebb -version | grep -F 'Jellyfin'
