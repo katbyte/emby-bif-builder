@@ -99,6 +99,7 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 	}
 	defer s.close()
 
+	liveOf(ctx).start("reading the libraries")
 	inv, err := f.take(ctx, s, out)
 	if err != nil {
 		return nil, nil, err
@@ -117,8 +118,8 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 		if sets, bad, err = s.checkSets(ctx, f, out); err != nil {
 			return nil, nil, fmt.Errorf("checking Jellyfin's thumbnails: %w", err)
 		}
-		liveOf(ctx).start("upgrading")
 	}
+	liveOf(ctx).start("upgrading")
 
 	var steps []plan.Step
 	for _, v := range inv.Videos {
@@ -151,6 +152,7 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 	for _, n := range t.done {
 		changed += n
 	}
+	liveOf(ctx).start("counting what there is now")
 	if !r.dry && changed > 0 {
 		if inv, err = f.take(ctx, s, out); err != nil {
 			return t, nil, err

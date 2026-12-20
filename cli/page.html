@@ -224,7 +224,7 @@
         <tr><td>{{ .What }}</td><td>{{ when .Began }}</td><td>{{ took .Began .Ended }}</td>
           <td class="{{ if .Made }}ok{{ else }}none{{ end }}">{{ number .Made }}</td><td class="{{ if .Replaced }}ok{{ else }}none{{ end }}">{{ number .Replaced }}</td>
           <td class="none">{{ number .Removed }}</td><td class="{{ if .Failed }}bad{{ else }}none{{ end }}">{{ number .Failed }}</td>
-          <td class="{{ if .Mended }}ok{{ else }}none{{ end }}">{{ number .Mended }}</td><td class="{{ if .Wider }}ok{{ else }}none{{ end }}">{{ number .Wider }}</td><td class="why bad">{{ .Err }}</td></tr>
+          <td class="{{ if .Mended }}ok{{ else }}none{{ end }}">{{ number .Mended }}</td><td class="{{ if .Wider }}ok{{ else }}none{{ end }}">{{ number .Wider }}</td><td class="why bad">{{ .Err }}{{ if .Stopped }}<span class="mid">stopped part way</span>{{ end }}</td></tr>
         {{ end }}
       </table>
     </div>

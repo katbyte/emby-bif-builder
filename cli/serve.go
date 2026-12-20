@@ -364,6 +364,8 @@ type pageRound struct {
 	Mended int    `json:"mended"`
 	Wider  int    `json:"wider"`
 	Err    string `json:"err,omitempty"`
+	// Stopped is a round cut short, as when ebb is restarted, which says nothing of how fast ebb makes them.
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // The kinds of round, as the page names them.
@@ -460,10 +462,15 @@ func (sv *server) copyLoop(ctx context.Context, out io.Writer) {
 
 // copyRound upgrades Emby's BIFs from Jellyfin's thumbnails, as copy --upgrade does, and counts what there is once done.
 func (sv *server) copyRound(ctx context.Context, out io.Writer) {
+	// the next is due a week after this one began, which the page says while this one runs: before the first ends there is no last to count from
 	r := pageRound{What: roundBIFs, Began: time.Now()}
+	sv.mu.Lock()
+	sv.nextCopy = r.Began.Add(sv.set.every)
+	sv.mu.Unlock()
 	sv.copying.start("upgrading")
 
 	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true})
+	r.Stopped = ctx.Err() != nil
 	if t != nil {
 		r.Made, r.Replaced, r.Removed, r.Failed = t.done[plan.Make], t.done[plan.Upgrade]+t.done[plan.Remake], t.removed, t.failed
 	}
@@ -475,7 +482,6 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	if err == nil && ctx.Err() == nil {
 		sv.state.LastCopy = r.Began
 	}
-	sv.nextCopy = sv.state.LastCopy.Add(sv.set.every)
 	// a round that could not start is tried again at the next hour, not the next day
 	if err != nil && ctx.Err() == nil {
 		sv.nextCopy = time.Now().Add(checkEvery)
@@ -495,6 +501,7 @@ func (sv *server) sheetsRound(ctx context.Context, out io.Writer, until time.Tim
 	}
 
 	t, err := makeSheets(withLive(ctx, sv.making), sv.f, out, sheetsRun{failedOnly: sv.set.failedOnly, until: until})
+	r.Stopped = ctx.Err() != nil
 	if t != nil {
 		r.Made, r.Failed, r.Mended, r.Wider = t.made, t.failed, t.mended, t.wider
 		sv.mu.Lock()
@@ -737,7 +744,7 @@ func pace(s pageState, now time.Time) pagePace {
 	var made int
 	var took time.Duration
 	for _, r := range s.Rounds {
-		if r.What == roundThumbnails && now.Sub(r.Began) < 24*time.Hour {
+		if r.What == roundThumbnails && !r.Stopped && now.Sub(r.Began) < 24*time.Hour {
 			made, took = made+r.Made, took+r.Ended.Sub(r.Began)
 		}
 	}

@@ -156,6 +156,31 @@ func TestServeDoesBothAtOnce(t *testing.T) {
 	}
 }
 
+// While the first round runs, or once it is cut short, the next is a week after it began, not a week after a round that never was.
+func TestTheNextBIFsBeforeAnyHaveBeen(t *testing.T) {
+	alone(t)
+	l := newLibrary(t)
+	set(t, l.Servers)
+	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
+
+	sv := newServer(GetFlags(), serving{every: 7 * 24 * time.Hour, state: filepath.Join(t.TempDir(), "state.json")})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	sv.copyRound(ctx, io.Discard)
+
+	if !sv.state.LastCopy.IsZero() || len(sv.state.Rounds) != 1 || !sv.state.Rounds[0].Stopped {
+		t.Errorf("a round cut short counted as done, at %v, or not said to be stopped: %+v", sv.state.LastCopy, sv.state.Rounds)
+	}
+	page := httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if !strings.Contains(page.Body.String(), "stopped part way") {
+		t.Error("the page does not say the round stopped part way")
+	}
+	if next := sv.copying.now("", sv.nextCopy).Next; next.Before(time.Now().Add(6 * 24 * time.Hour)) {
+		t.Errorf("the next BIFs are due %v, want a week on", next)
+	}
+}
+
 // A video that fails again keeps one line, with how often and why the last time, and drops off once made; the latest are kept, so many.
 func TestTheFailuresListed(t *testing.T) {
 	sv := newServer(&FlagData{}, serving{})
@@ -201,9 +226,10 @@ func TestTheBacklogsPace(t *testing.T) {
 		t.Errorf("%d days kept, the last %s, want a year to the latest", len(h), h[len(h)-1].Day)
 	}
 
-	// ebb made 300 in an hour and a half; a round of the failures alone, and one of two days ago, are not counted
+	// ebb made 300 in an hour and a half; a round of the failures alone, one stopped part way and one of two days ago are not counted
 	s := pageState{Waiting: 2400, Rounds: []pageRound{
 		{What: roundThumbnails, Began: now.Add(-time.Hour), Ended: now, Made: 200},
+		{What: roundThumbnails, Began: now.Add(-70 * time.Minute), Ended: now.Add(-65 * time.Minute), Made: 2, Stopped: true},
 		{What: roundFailures, Began: now.Add(-2 * time.Hour), Ended: now.Add(-time.Hour), Made: 1},
 		{What: roundThumbnails, Began: now.Add(-3 * time.Hour), Ended: now.Add(-150 * time.Minute), Made: 100},
 		{What: roundThumbnails, Began: now.Add(-48 * time.Hour), Ended: now.Add(-47 * time.Hour), Made: 9000},

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The page dates the next BIF round right** during the first, and a restart no longer drags down ebb's pace.
+
 ## 0.3.1 (2026-12-19)
 
 - **`serve` finds Jellyfin's incomplete thumbnails**, missing sheets or short of their video, lists them, and replaces no BIF from them.
