@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,7 +35,14 @@ type Options struct {
 	Threads int
 	// Temp is where the pictures are put while they are taken, the system's own temporary folder when "".
 	Temp string
+	// Stall is how long ffmpeg may go without writing a picture before it is stopped, as one that has hung would be; 0 lets it run. Progress,
+	// when set, is told every so often how many pictures it has written.
+	Stall    time.Duration
+	Progress func(pictures int)
 }
+
+// ErrStalled is ffmpeg stopped for writing no picture for as long as Options.Stall allows.
+var ErrStalled = errors.New("ffmpeg wrote no picture")
 
 // CUDA is an NVIDIA card, as the --hwaccel setting spells it.
 const CUDA = "cuda"
@@ -84,14 +92,30 @@ func take(ctx context.Context, o Options, video string, args func(dir string) []
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, o.Program, args(dir)...) //nolint:gosec // the program is the user's own setting, and the video one a server has
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
+	// a watch on the folder says how far ffmpeg has got, and stops it once it has written nothing for too long
+	run, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var watching sync.WaitGroup
+	if o.Stall > 0 || o.Progress != nil {
+		watching.Go(func() { o.watch(run, dir, stop) })
+	}
 
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(run, o.Program, args(dir)...) //nolint:gosec // the program is the user's own setting, and the video one a server has
+	cmd.Stderr = &stderr
+	// once stopped, it is not waited on for long: something it started can hold what it says open
+	cmd.WaitDelay = 5 * time.Second
+	err = cmd.Run()
+	stalled := context.Cause(run)
+	stop(nil)
+	watching.Wait()
+
+	switch {
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(stalled, ErrStalled):
+		return nil, fmt.Errorf("%w for %s, so it was stopped", ErrStalled, verbal(o.Stall))
+	case err != nil:
 		return nil, fmt.Errorf("ffmpeg failed on %s: %w: %s", video, err, lastLines(stderr.String(), 5))
 	}
 
@@ -121,6 +145,71 @@ func take(ctx context.Context, o Options, video string, args func(dir string) []
 	}
 
 	return frames, nil
+}
+
+// watch counts the pictures ffmpeg has written every so often, tells Progress, and stops ffmpeg with ErrStalled once none has come for Stall.
+func (o Options) watch(ctx context.Context, dir string, stop context.CancelCauseFunc) {
+	every := 15 * time.Second
+	if o.Stall > 0 {
+		every = min(every, o.Stall/4)
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+
+	seen, since := 0, time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+
+		if n := pictures(dir); n > seen {
+			seen, since = n, time.Now()
+			if o.Progress != nil {
+				o.Progress(n)
+			}
+		}
+		if o.Stall > 0 && time.Since(since) >= o.Stall {
+			stop(ErrStalled)
+
+			return
+		}
+	}
+}
+
+// pictures is how many pictures are in the folder ffmpeg writes them to.
+func pictures(dir string) int {
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".jpg") {
+			n++
+		}
+	}
+
+	return n
+}
+
+// verbal is a length of time as a person says it: "10 minutes", "30 seconds".
+func verbal(d time.Duration) string {
+	switch {
+	case d >= time.Minute && d%time.Minute == 0:
+		return plural(int(d/time.Minute), "minute")
+	case d >= time.Second && d%time.Second == 0:
+		return plural(int(d/time.Second), "second")
+	default:
+		return d.String()
+	}
+}
+
+// plural is n of a unit, the unit with an s unless there is one.
+func plural(n int, unit string) string {
+	if n == 1 {
+		return "1 " + unit
+	}
+
+	return strconv.Itoa(n) + " " + unit + "s"
 }
 
 // Check runs the program to see that it is an ffmpeg that can be run, and says what to do when it is not.

@@ -93,6 +93,14 @@ func say(out io.Writer, parts ...string) {
 	}
 }
 
+// reading is each step of reading what the videos have, as serve's page names it.
+var reading = map[inventory.Step]string{
+	inventory.EmbyVideos:         "reading Emby's videos",
+	inventory.JellyfinThumbnails: "reading Jellyfin's thumbnails",
+	inventory.Folders:            "reading the videos' folders",
+	inventory.BIFs:               "reading the BIFs",
+}
+
 // take reads what every video has, saying as each step starts and ends, and every few seconds while it reads the folders and then the BIFs, unless
 // told to be quiet.
 func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*inventory.Inventory, error) {
@@ -101,11 +109,16 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 		started, last time.Time
 	)
 	report := func(e inventory.Event) {
-		if cout.Level < cout.VerbosityNormal {
-			return
-		}
+		// serve's page follows each step, and how far through it is
 		if e.Step != step {
 			step, started, last = e.Step, time.Now(), time.Now()
+			liveOf(ctx).start(reading[e.Step])
+		}
+		if !e.Ended {
+			liveOf(ctx).count(e.Done, e.Total, 0)
+		}
+		if cout.Level < cout.VerbosityNormal {
+			return
 		}
 		took := paint(quiet, ", in "+verify.Length(time.Since(started)))
 		things := "folders"

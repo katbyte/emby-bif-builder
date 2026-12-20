@@ -7,6 +7,7 @@ import (
 	"io"
 
 	"github.com/katbyte/emby-bif-builder/lib/bif"
+	"github.com/katbyte/emby-bif-builder/lib/inventory"
 	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/trickplay"
 	"github.com/katbyte/emby-bif-builder/lib/verify"
@@ -76,11 +77,13 @@ func runCopy(cmd *cobra.Command, f *FlagData, r copyRun) error {
 }
 
 // copyRun is how copy is to run: whether to upgrade, a dry run, at most how many, whether to count what there is once done, as scan does, and
-// whether to check every set of Jellyfin's thumbnails first, as serve does.
+// whether to check every set of Jellyfin's thumbnails first, as serve does. counted, when set, is given the counts as soon as the videos are read,
+// before any BIF is upgraded, so serve's page need not wait hours for them.
 type copyRun struct {
 	upgrade, dry bool
 	limit        int
 	count, sets  bool
+	counted      func(*tallies)
 }
 
 // copyBIFs makes BIFs from Jellyfin's thumbnails and says the totals, returning what it did and, when asked, the counts of what there is once done.
@@ -119,8 +122,6 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 			return nil, nil, fmt.Errorf("checking Jellyfin's thumbnails: %w", err)
 		}
 	}
-	liveOf(ctx).start("upgrading")
-
 	var steps []plan.Step
 	for _, v := range inv.Videos {
 		if f.inScope(v) && v.Jellyfin != nil {
@@ -134,6 +135,21 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 		}
 	}
 	cout.Verbosef("%s\n", paint(quiet, number(len(steps))+" of the videos have Jellyfin thumbnails"))
+
+	if r.counted != nil {
+		held := 0
+		for _, st := range steps {
+			if st.Reason == plan.Incomplete {
+				held++
+			}
+		}
+		var c *tallies
+		if c, err = s.counts(ctx, f, inv, sets, bad, held); err != nil {
+			return nil, nil, err
+		}
+		r.counted(c)
+	}
+	liveOf(ctx).start("upgrading")
 
 	rec, err := f.record(r.dry)
 	if err != nil {
@@ -159,6 +175,14 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 		}
 	}
 
+	c, err := s.counts(ctx, f, inv, sets, bad, t.left[plan.Incomplete])
+
+	return t, c, err
+}
+
+// counts is what there is, as serve's page shows it: the counts scan ends with, the sets of Jellyfin's thumbnails checked and those found
+// incomplete, and how many videos were held back for them.
+func (s *sources) counts(ctx context.Context, f *FlagData, inv *inventory.Inventory, sets int, bad map[string]badSet, held int) (*tallies, error) {
 	// how wide each video is says whether Jellyfin's thumbnails of it could be wider
 	var ids []int64
 	for _, v := range inv.Videos {
@@ -168,13 +192,13 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 	}
 	widths, err := s.emby.Widths(ctx, ids)
 	if err != nil {
-		return t, nil, err
+		return nil, err
 	}
 
 	c := countUp(f, s, inv, nil, widths)
-	c.sets, c.bad, c.held = sets, inOrder(bad), t.left[plan.Incomplete]
+	c.sets, c.bad, c.held = sets, inOrder(bad), held
 
-	return t, c, nil
+	return c, nil
 }
 
 // cutFrom is the set of Jellyfin's thumbnails a step's BIF is cut from, as the line that starts it says.

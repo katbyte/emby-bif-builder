@@ -107,13 +107,13 @@ With Jellyfin's own ffmpeg, from `make get-ffmpeg`, the sheets are Jellyfin's by
 
 ## serve
 
-Runs until stopped, as a [container](container.md) does. Every hour it makes the thumbnails Jellyfin's log says it failed on, as `trickplay` does, then the rest Jellyfin has yet to make until the hour is up. `--failed-only` makes only the failures.
+Runs until stopped, as a [container](container.md) does. It makes Jellyfin's thumbnails all the time, as `trickplay` does: those Jellyfin's log says it failed on first, then the rest Jellyfin has yet to make. `--failed-only` makes only the failures. The list is read again every hour, and no worker waits on another. An ffmpeg that writes no thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day before it is tried again.
 
 Alongside, once a day, it runs `copy --upgrade`, so Emby's BIFs become Jellyfin's 640-wide thumbnails. `--every week` makes that weekly; `3d`, `2w` and `12h` work too.
 
 First it checks every set of Jellyfin's thumbnails: for sheets that are not there, and for thumbnails that fall well short of their video or run well past it, by the rule a BIF is held to, against the length Jellyfin read. No BIF is cut from such a set in place of one the video has, nor from sheets that are not there.
 
-A web page on port 9097 (`--listen`) shows what each is doing, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, the incomplete thumbnails, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
+A web page on port 9097 (`--listen`) shows what each is doing, each video being made and how far it has got, each library's videos, BIFs and thumbnails, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, the incomplete thumbnails, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
 
 ## lookup
 

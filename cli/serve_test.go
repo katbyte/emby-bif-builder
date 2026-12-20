@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katbyte/emby-bif-builder/lib/jellyfin"
 	"github.com/katbyte/emby-bif-builder/lib/servertest"
 	"github.com/katbyte/go-kt/cout"
 )
@@ -186,12 +188,12 @@ func TestTheFailuresListed(t *testing.T) {
 	sv := newServer(&FlagData{}, serving{})
 
 	sv.making.fail("/mnt/video/tv/A.mkv", errors.New("the card failed"))
-	sv.making.fail("/mnt/video/tv/B.mkv", errors.New("cut short"))
+	sv.making.fail("/mnt/video/tv/B.mkv", errors.New("ffmpeg failed on /mnt/video/tv/B.mkv: cut short"))
 	sv.making.fail("/mnt/video/tv/A.mkv", errors.New("the card failed again"))
 	sv.copying.fail("/mnt/video/tv/A.mkv", errors.New("no room"))
 
 	f := sv.state.Failures
-	if len(f) != 3 || f[0].What != failedBIF || f[1].Video != "/mnt/video/tv/A.mkv" || f[1].Times != 2 || f[1].Err != "the card failed again" || f[1].First.After(f[1].Last) || f[2].Name() != "B.mkv" {
+	if len(f) != 3 || f[0].What != failedBIF || f[1].Video != "/mnt/video/tv/A.mkv" || f[1].Times != 2 || f[1].Err != "the card failed again" || f[1].First.After(f[1].Last) || f[2].Name() != "B.mkv" || f[2].Err != "ffmpeg failed on the video: cut short" {
 		t.Errorf("the failures are %+v", f)
 	}
 
@@ -317,5 +319,170 @@ func TestServeFindsIncompleteThumbnails(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page does not hold %q", want)
 		}
+	}
+}
+
+// The workers take each video once: one being made is not taken again when the queue is filled anew, nor one made, while one that failed may be.
+// Once all are taken a worker waits for the next filling, or for ebb to stop.
+func TestTheQueue(t *testing.T) {
+	a, b, c := jellyfin.Video{ID: "a"}, jellyfin.Video{ID: "b"}, jellyfin.Video{ID: "c"}
+	q := newQueue()
+	q.fill([]jellyfin.Video{a, b}, map[string]bool{"b": true})
+	if q.size() != 2 || !q.jellyfinFailed("b") || q.jellyfinFailed("a") {
+		t.Errorf("the queue holds %d, Jellyfin failed on b %t and a %t", q.size(), q.jellyfinFailed("b"), q.jellyfinFailed("a"))
+	}
+
+	take := func(want string) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		if v, ok := q.next(ctx); !ok || v.ID != want {
+			t.Fatalf("took %q (%t), want %q", v.ID, ok, want)
+		}
+	}
+	take("a")
+	q.done(a, false)
+	take("b")
+
+	// filled again while b is being made: a is made and b is being made, so c is next
+	q.fill([]jellyfin.Video{a, b, c}, nil)
+	take("c")
+	q.done(c, true)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if v, ok := q.next(ctx); ok {
+		t.Errorf("took %q with none left, want to wait", v.ID)
+	}
+
+	// a worker waiting is woken by the next filling, and c, which failed, may be taken again
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		q.fill([]jellyfin.Video{a, b, c}, nil)
+	}()
+	take("c")
+}
+
+// A video ebb failed on waits a day before it is tried again, so the same hard ones do not go first every hour and after every restart.
+func TestFailuresWaitADay(t *testing.T) {
+	now := time.Now()
+	failures := []pageFailure{
+		{What: failedThumbnails, Video: "/v/recent.mkv", Last: now.Add(-time.Hour)},
+		{What: failedThumbnails, Video: "/v/old.mkv", Last: now.Add(-25 * time.Hour)},
+		{What: failedBIF, Video: "/v/bif.mkv", Last: now.Add(-time.Hour)},
+	}
+	if got := lately(failures, now); len(got) != 1 || !got["/v/recent.mkv"] {
+		t.Errorf("waiting are %v, want the one that failed an hour ago", got)
+	}
+}
+
+// The page lists the videos being made, with how far ffmpeg has got through each, and drops each once done.
+func TestThePageShowsWhatIsBeingMade(t *testing.T) {
+	sv := newServer(&FlagData{Record: filepath.Join(t.TempDir(), "none.tsv")}, serving{every: 24 * time.Hour})
+	u := sv.making.begin("/mnt/video/tv/Show/Show - 01x01 - Long.mkv", 280)
+	u.set(70)
+	sv.making.end(sv.making.begin("/mnt/video/tv/Show/Show - 01x02 - Done.mkv", 10))
+
+	page := httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	body := page.Body.String()
+	for _, want := range []string{"<h2>Making now</h2>", "Show - 01x01 - Long.mkv", "70 of about 280", "width:25%", "no thumbnail for 10 minutes"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page does not hold %q", want)
+		}
+	}
+	if strings.Contains(body, "Done.mkv") {
+		t.Error("the page lists a video no longer being made")
+	}
+}
+
+// The counts are given as soon as the videos are read, before any BIF is upgraded, so the page need not wait hours for them; those once done
+// replace them.
+func TestTheCountsComeFirst(t *testing.T) {
+	alone(t)
+	l := newLibrary(t)
+	l.Size(l.film, 54, 40)
+	set(t, l.Servers)
+	if _, err := Make(); err != nil {
+		t.Fatal(err)
+	}
+	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
+
+	var first *tallies
+	_, last, err := copyBIFs(t.Context(), GetFlags(), io.Discard, copyRun{upgrade: true, count: true, sets: true, counted: func(c *tallies) { first = c }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == nil || first.total.copyable != 2 || first.total.upgradable != 2 {
+		t.Errorf("the first counts are %+v, want 2 to copy and 2 to upgrade, as read", first)
+	}
+	if last == nil || last.total.copyable != 0 || last.total.upgradable != 0 {
+		t.Errorf("the last counts are %+v, want none left to copy or upgrade", last)
+	}
+}
+
+// Thumbnails are made all the time, not an hour at a time: each hour is a round on the page, the videos are read again, and one made is not
+// made again.
+func TestServeMakesThumbnailsWithoutStopping(t *testing.T) {
+	for _, p := range []string{"ffmpeg", "djpeg", "cjpeg"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip(p + " is not installed")
+		}
+	}
+
+	alone(t)
+	hour := checkEvery
+	checkEvery = 300 * time.Millisecond
+	t.Cleanup(func() { checkEvery = hour })
+
+	s := servertest.New(t)
+	s.JellyfinSettings(`<Interval>10000</Interval><WidthResolutions><int>320</int></WidthResolutions><TileWidth>2</TileWidth><TileHeight>2</TileHeight><Qscale>2</Qscale><JpegQuality>90</JpegQuality><ProcessThreads>1</ProcessThreads>`)
+	made := s.Episode("tv/Show/Show - 01x01 - Made.mkv")
+	s.Picture(made, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, AspectRatio: "16:9", FrameRate: 25, RunTime: 35 * time.Second})
+	out, err := exec.CommandContext(t.Context(), "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=35", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "matroska", s.Local(made)).CombinedOutput() //nolint:gosec // the test's own video, in its own folder
+	if err != nil {
+		t.Fatalf("making the video: %v: %s", err, out)
+	}
+	set(t, s)
+	if _, err := Make(); err != nil {
+		t.Fatal(err)
+	}
+	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
+
+	sv := newServer(GetFlags(), serving{every: 7 * 24 * time.Hour, state: filepath.Join(t.TempDir(), "state.json")})
+	ctx, cancel := context.WithCancel(t.Context())
+	var loop sync.WaitGroup
+	loop.Go(func() { sv.sheetsLoop(ctx, io.Discard) })
+
+	// several hours go by once it is made, each reading the videos again
+	rounds := func() (made, failed, hours int) {
+		sv.mu.Lock()
+		defer sv.mu.Unlock()
+		for _, r := range sv.state.Rounds {
+			made, failed, hours = made+r.Made, failed+r.Failed, hours+1
+		}
+
+		return made, failed, hours
+	}
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		if n, _, _ := rounds(); n > 0 {
+			break
+		}
+	}
+	time.Sleep(4 * checkEvery)
+	cancel()
+	loop.Wait()
+
+	if n, failed, hours := rounds(); n != 1 || failed != 0 || hours != 1 {
+		t.Errorf("made %d and failed %d over %d rounds, want the one made once, and hours with nothing done left out: %+v", n, failed, hours, sv.state.Rounds[:min(2, len(sv.state.Rounds))])
+	}
+	if r := sv.state.Rounds[0]; r.What != roundThumbnails || r.Mended != 0 {
+		t.Errorf("the round is %+v", r)
+	}
+	if sv.state.Waiting != 1 || len(sv.state.History) != 1 {
+		t.Errorf("%d waiting, history %+v, want the count kept", sv.state.Waiting, sv.state.History)
+	}
+	if w := sv.making.underWay(); len(w) != 0 {
+		t.Errorf("still being made: %+v", w)
 	}
 }

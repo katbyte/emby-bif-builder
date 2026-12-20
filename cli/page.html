@@ -56,6 +56,8 @@
   .sep { border-left:1px solid var(--line); }
   td.why { white-space:normal; color:var(--dim); font-size:13px; min-width:30ch; text-align:left; }
   td.why.bad { color:var(--bad); }
+  /* a video's name wraps, so a long one leaves the why beside it room */
+  td.name { white-space:normal; overflow-wrap:anywhere; min-width:20ch; max-width:45ch; text-align:left; }
 
   /* the backlog: one line, the scale beside it, and each day named when pointed at */
   .chart { display:grid; grid-template-columns:auto 1fr; grid-template-rows:140px auto; column-gap:8px;
@@ -73,6 +75,8 @@
 
   .ok { color:var(--ok); font-weight:600; }
   .mid { color:var(--mid); font-weight:600; }
+  .bar { display:inline-block; width:90px; height:6px; border-radius:3px; background:var(--line); vertical-align:middle; overflow:hidden; }
+  .bar span { display:block; height:100%; background:var(--ok); }
   .bad { color:var(--bad); font-weight:600; }
   .dim { color:var(--dim); }
   .none { color:var(--dim); font-weight:400; }
@@ -97,7 +101,7 @@
       <h2>Now</h2>
       {{ template "now" .Thumbnails }}
       {{ template "now" .BIFs }}
-      <p>thumbnails each hour, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}; BIFs every {{ .Every }}, alongside</p>
+      <p>thumbnails all the time, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}, the list read again each hour; BIFs every {{ .Every }}, alongside</p>
     </div>
 
     <div class="card">
@@ -141,6 +145,21 @@
     </div>
   </div>
 
+  {{ if .Working }}
+  <section>
+    <h2>Making now</h2>
+    <p class="desc">The videos ebb is making thumbnails of right now, the longest going first. One that writes no thumbnail for {{ .Stall }} is stopped and counted as failed.</p>
+    <div class="table">
+      <table>
+        <tr><th class="left">video</th><th>for</th><th>thumbnails</th><th class="left">done</th></tr>
+        {{ range .Working }}
+        <tr><td class="name">{{ .Name }}</td><td>{{ ago .Since }}</td><td>{{ number .Pictures }} of about {{ number .Of }}</td><td class="left"><span class="bar"><span style="width:{{ .Percent }}%"></span></span> {{ .Percent }}%</td></tr>
+        {{ end }}
+      </table>
+    </div>
+  </section>
+  {{ end }}
+
   {{ with .Chart }}
   <section>
     <h2>Backlog</h2>
@@ -163,7 +182,7 @@
   {{ with .State.Counts }}
   <section>
     <h2>Libraries</h2>
-    <p class="desc">Films and episodes, as counted when Emby's BIFs were last upgraded.</p>
+    <p class="desc">Films and episodes, as the round upgrading Emby's BIFs last counted them.</p>
     <div class="table">
       <table>
         <tr><th colspan="6"></th><th colspan="4" class="group sep">Emby's BIFs</th><th colspan="4" class="group sep">Jellyfin's thumbnails</th></tr>
@@ -179,13 +198,13 @@
 
   <section>
     <h2>Failed</h2>
-    <p class="desc">Videos ebb failed on, one line each, latest first{{ if gt .Failing (len .Failed) }}: {{ len .Failed }} of {{ number .Failing }}{{ end }}. Each is tried again every round, and drops off once made.</p>
+    <p class="desc">Videos ebb failed on, one line each, latest first{{ if gt .Failing (len .Failed) }}: {{ len .Failed }} of {{ number .Failing }}{{ end }}. Each is tried again a day after it last failed, and drops off once made.</p>
     {{ if .Failed }}
     <div class="table">
       <table>
         <tr><th class="left">video</th><th class="left">what</th><th>times</th><th>first</th><th>latest</th><th class="left">why</th></tr>
         {{ range .Failed }}
-        <tr><td class="left">{{ .Name }}</td><td class="left">{{ .What }}</td><td class="bad">{{ number .Times }}</td><td>{{ when .First }}</td><td>{{ when .Last }}</td><td class="why bad">{{ .Err }}</td></tr>
+        <tr><td class="name">{{ .Name }}</td><td class="left">{{ .What }}</td><td class="bad">{{ number .Times }}</td><td>{{ when .First }}</td><td>{{ when .Last }}</td><td class="why bad">{{ .Err }}</td></tr>
         {{ end }}
       </table>
     </div>
@@ -197,13 +216,13 @@
   {{ with .State.Counts }}{{ if .Sets }}
   <section>
     <h2>Incomplete thumbnails</h2>
-    <p class="desc">Jellyfin's sets missing sheets, or falling well short of their video or running well past it, as found when Emby's BIFs were last upgraded{{ if gt .Incomplete (len $.BadSets) }}: {{ len $.BadSets }} of {{ number .Incomplete }}{{ end }}. No BIF is cut from one in place of a good one{{ if .Held }}, so {{ number .Held }} videos are held back until Jellyfin's are whole{{ end }}.</p>
+    <p class="desc">Jellyfin's sets missing sheets, or falling well short of their video or running well past it, as the round upgrading Emby's BIFs last found them{{ if gt .Incomplete (len $.BadSets) }}: {{ len $.BadSets }} of {{ number .Incomplete }}{{ end }}. No BIF is cut from one in place of a good one{{ if .Held }}, so {{ number .Held }} videos are held back until Jellyfin's are whole{{ end }}.</p>
     {{ if $.BadSets }}
     <div class="table">
       <table>
         <tr><th class="left">video</th><th>width</th><th class="left">what</th><th class="left">why</th></tr>
         {{ range $.BadSets }}
-        <tr><td class="left">{{ .Name }}</td><td>{{ .Width }}</td><td class="left {{ if eq .Kind "broken" }}bad{{ else }}mid{{ end }}">{{ .Kind }}</td><td class="why">{{ .Why }}</td></tr>
+        <tr><td class="name">{{ .Name }}</td><td>{{ .Width }}</td><td class="left {{ if eq .Kind "broken" }}bad{{ else }}mid{{ end }}">{{ .Kind }}</td><td class="why">{{ .Why }}</td></tr>
         {{ end }}
       </table>
     </div>
@@ -241,7 +260,7 @@
       <table>
         <tr><th>when</th><th class="left">what</th><th class="left">file</th><th class="left">why</th></tr>
         {{ range .Changes }}
-        <tr><td class="left">{{ when .When }}</td><td class="left {{ if eq .What "removed" }}mid{{ else }}ok{{ end }}">{{ .What }}</td><td class="left">{{ .Name }}</td><td class="why">{{ .Why }}</td></tr>
+        <tr><td class="left">{{ when .When }}</td><td class="left {{ if eq .What "removed" }}mid{{ else }}ok{{ end }}">{{ .What }}</td><td class="name">{{ .Name }}</td><td class="why">{{ .Why }}</td></tr>
         {{ end }}
       </table>
     </div>

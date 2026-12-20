@@ -17,8 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/katbyte/emby-bif-builder/lib/jellyfin"
 	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/verify"
 	"github.com/katbyte/go-kt/clog"
@@ -31,7 +33,7 @@ const (
 	defaultEvery  = "day"
 	defaultListen = ":9097"
 	defaultState  = "~/.emby-bif-builder-serve.json"
-	checkEvery    = time.Hour
+	retryAfter    = 24 * time.Hour
 	keptRounds    = 50
 	keptFailures  = 200
 	keptBadSets   = 500
@@ -40,6 +42,9 @@ const (
 	shownFailures = 20
 	shownBadSets  = 20
 )
+
+// checkEvery is how often the videos to make are read again, and a round of making them put on the page: a variable, so a test can shorten it.
+var checkEvery = time.Hour
 
 // What a loop is doing between rounds, and the kinds of video a round fails on, as the page says them.
 const (
@@ -62,17 +67,19 @@ func serveCmd() *cobra.Command {
 		Short: "Keep at it: make the thumbnails Jellyfin fails on, upgrade Emby's BIFs on a schedule, and show how it stands on a web page",
 		Long: `Runs until stopped, as a container would.
 
-Every hour it reads Jellyfin's log and makes the thumbnails of each video Jellyfin failed on,
-as trickplay does, then goes on through the rest Jellyfin has yet to make until the hour is
-up, unless --failed-only is given. Alongside, once a day or as --every says, it runs
-copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide thumbnails. First it checks every set of
-Jellyfin's thumbnails for missing sheets, or thumbnails well short of the video or past it, and
-cuts no BIF from those in place of one a video has.
+It makes Jellyfin's thumbnails all the time, as trickplay does: those Jellyfin's log says it
+failed on first, then the rest Jellyfin has yet to make, unless --failed-only is given. The
+list is read again every hour, and no worker waits on another. An ffmpeg that writes no
+thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day. Alongside, once a
+day or as --every says, it runs copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide
+thumbnails. First it checks every set of Jellyfin's thumbnails for missing sheets, or
+thumbnails well short of the video or past it, and cuts no BIF from those in place of one a
+video has.
 
-A web page on --listen shows what each is doing, each library's videos, BIFs and thumbnails,
-the backlog by day and about when it will be done, the videos that failed, the incomplete
-thumbnails, each round and the latest changes. The counts and rounds are kept in --state, so a restart
-shows them again and keeps to the schedule.`,
+A web page on --listen shows what each is doing, each video being made, each library's videos,
+BIFs and thumbnails, the backlog by day and about when it will be done, the videos that
+failed, the incomplete thumbnails, each round and the latest changes. The counts and rounds
+are kept in --state, so a restart shows them again and keeps to the schedule.`,
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -188,6 +195,8 @@ type live struct {
 	what                 string
 	since                time.Time
 	ended, total, failed int
+	// work is the videos being made now.
+	work []*underWay
 
 	// sv is told of each video the run fails on or makes, as kind, so the page lists those still failing.
 	sv   *server
@@ -238,6 +247,77 @@ func (l *live) count(ended, total, failed int) {
 	defer l.mu.Unlock()
 
 	l.ended, l.total, l.failed = ended, total, failed
+}
+
+// underWay is a video being made: which, since when, and how many of about how many thumbnails ffmpeg has written.
+type underWay struct {
+	video    string
+	since    time.Time
+	of       int
+	pictures atomic.Int64
+}
+
+// set says how many thumbnails ffmpeg has written. A nil one counts nothing.
+func (u *underWay) set(pictures int) {
+	if u != nil {
+		u.pictures.Store(int64(pictures))
+	}
+}
+
+// begin notes a video being made, of about so many thumbnails, for the page to show until end.
+func (l *live) begin(video string, of int) *underWay {
+	if l == nil {
+		return nil
+	}
+	u := &underWay{video: video, since: time.Now(), of: of}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.work = append(l.work, u)
+
+	return u
+}
+
+// end notes a video is no longer being made.
+func (l *live) end(u *underWay) {
+	if l == nil || u == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.work = slices.DeleteFunc(l.work, func(w *underWay) bool { return w == u })
+}
+
+// underWay is the videos being made now, as the page shows them, the longest going first.
+func (l *live) underWay() []pageWork {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	work := make([]pageWork, 0, len(l.work))
+	for _, u := range l.work {
+		work = append(work, pageWork{Video: u.video, Since: u.since, Pictures: int(u.pictures.Load()), Of: u.of})
+	}
+	slices.SortFunc(work, func(a, b pageWork) int { return a.Since.Compare(b.Since) })
+
+	return work
+}
+
+// pageWork is a video being made, as the page lists it.
+type pageWork struct {
+	Video        string
+	Since        time.Time
+	Pictures, Of int
+}
+
+// Name is the video's file name.
+func (w pageWork) Name() string { return filepath.Base(w.Video) }
+
+// Percent is how far ffmpeg has got through the video, as a whole number of percent.
+func (w pageWork) Percent() int {
+	if w.Of <= 0 {
+		return 0
+	}
+
+	return min(100, w.Pictures*100/w.Of)
 }
 
 // pageState is what the page shows, and the state file keeps.
@@ -424,22 +504,192 @@ func runServe(cmd *cobra.Command, f *FlagData, set serving) error {
 	return err
 }
 
-// sheetsLoop makes Jellyfin's thumbnails an hour at a time, until ctx ends.
+// sheetsLoop makes Jellyfin's thumbnails until ctx ends. When it cannot start, as when Jellyfin's database cannot be read, it says so and tries
+// again an hour on.
 func (sv *server) sheetsLoop(ctx context.Context, out io.Writer) {
 	for ctx.Err() == nil {
+		began := time.Now()
+		err := sv.makeAll(ctx, out)
+		if ctx.Err() != nil {
+			return
+		}
+		sv.ended(out, pageRound{What: sv.sheetsName(), Began: began}, err)
+
 		until := time.Now().Add(checkEvery)
 		sv.mu.Lock()
 		sv.nextCheck = until
 		sv.mu.Unlock()
-
-		sv.sheetsRound(ctx, out, until)
-
 		sv.making.start(waiting)
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Until(until)):
 		}
 	}
+}
+
+// makeAll keeps every build worker making thumbnails, those Jellyfin failed on first, until ctx ends: no worker waits on another. The videos are
+// read again every hour, and each hour's work is a round on the page. It returns only when it cannot start.
+func (sv *server) makeAll(ctx context.Context, out io.Writer) error {
+	m, done, err := newMaker(ctx, sv.f, false)
+	if err != nil {
+		return err
+	}
+	defer done()
+
+	q := newQueue()
+	if err := sv.refill(ctx, out, m, q); err != nil {
+		return err
+	}
+
+	what := "making"
+	if sv.set.failedOnly {
+		what = "making those Jellyfin failed on"
+	}
+	sv.making.start(what)
+	t := newSheetsTally()
+	var working sync.WaitGroup
+	working.Go(func() { m.run(withLive(ctx, sv.making), t, q, sv.f.BuildWorkers, 0, false) })
+
+	var last sheetsTotals
+	for ctx.Err() == nil {
+		r := pageRound{What: sv.sheetsName(), Began: time.Now()}
+		until := r.Began.Add(checkEvery)
+		sv.mu.Lock()
+		sv.nextCheck = until
+		sv.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Until(until)):
+		}
+
+		now := t.totals()
+		r.Made, r.Failed, r.Mended, r.Wider, r.Stopped = now.made-last.made, now.failed-last.failed, now.mended-last.mended, now.wider-last.wider, ctx.Err() != nil
+		last = now
+		// an hour that made nothing is not worth a line of its own
+		if r.Made+r.Failed > 0 {
+			sv.ended(out, r, nil)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+
+		if err := sv.refill(ctx, out, m, q); err != nil && ctx.Err() == nil {
+			sv.ended(out, pageRound{What: sv.sheetsName(), Began: time.Now()}, fmt.Errorf("reading the videos again, so going on with those read before: %w", err))
+		}
+	}
+	working.Wait()
+
+	return nil
+}
+
+// refill reads the videos to make again and hands them to the queue, leaving out those ebb failed on in the last day, which are tried again once a
+// day has passed rather than first every hour. It notes how many Jellyfin has none of, for the page's count and its history.
+func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) error {
+	videos, waiting, failed, err := m.videos(ctx, out, sv.set.failedOnly)
+	if err != nil {
+		return err
+	}
+
+	sv.mu.Lock()
+	recent := lately(sv.state.Failures, time.Now())
+	if !sv.set.failedOnly {
+		sv.state.Waiting = waiting
+		sv.state.History = daily(sv.state.History, time.Now(), waiting)
+	}
+	sv.mu.Unlock()
+	sv.keep()
+
+	q.fill(slices.DeleteFunc(videos, func(v jellyfin.Video) bool { return recent[v.Path] }), failed)
+
+	return nil
+}
+
+// lately is the videos ebb failed on making thumbnails of in the last day, by path, which wait until a day has passed.
+func lately(failures []pageFailure, now time.Time) map[string]bool {
+	recent := map[string]bool{}
+	for _, f := range failures {
+		if f.What == failedThumbnails && now.Sub(f.Last) < retryAfter {
+			recent[f.Video] = true
+		}
+	}
+
+	return recent
+}
+
+// queue is the videos serve makes thumbnails of, which the workers take one at a time. It is filled again every hour: a video being made is not
+// taken twice, nor one made or left already, and once all are taken the workers wait for the next filling.
+type queue struct {
+	mu     sync.Mutex
+	videos []jellyfin.Video
+	at     int
+	// failed is those Jellyfin's log says it failed on, busy those being made and finished those made or left, each by ID.
+	failed, busy, finished map[string]bool
+	// fresh is closed when the queue is filled again.
+	fresh chan struct{}
+}
+
+// newQueue is an empty queue.
+func newQueue() *queue {
+	return &queue{busy: map[string]bool{}, finished: map[string]bool{}, fresh: make(chan struct{})}
+}
+
+// fill puts these videos in the queue in place of those not yet taken, and wakes the workers waiting for more.
+func (q *queue) fill(videos []jellyfin.Video, failed map[string]bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	q.videos, q.at, q.failed = videos, 0, failed
+	close(q.fresh)
+	q.fresh = make(chan struct{})
+}
+
+func (q *queue) next(ctx context.Context) (jellyfin.Video, bool) {
+	for {
+		q.mu.Lock()
+		for q.at < len(q.videos) {
+			v := q.videos[q.at]
+			q.at++
+			if q.busy[v.ID] || q.finished[v.ID] {
+				continue
+			}
+			q.busy[v.ID] = true
+			q.mu.Unlock()
+
+			return v, true
+		}
+		fresh := q.fresh
+		q.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return jellyfin.Video{}, false
+		case <-fresh:
+		}
+	}
+}
+
+func (q *queue) done(v jellyfin.Video, failed bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	delete(q.busy, v.ID)
+	if !failed {
+		q.finished[v.ID] = true
+	}
+}
+
+func (q *queue) size() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return len(q.videos)
+}
+
+func (q *queue) jellyfinFailed(id string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	return q.failed[id]
 }
 
 // copyLoop upgrades Emby's BIFs each time they are due, until ctx ends.
@@ -469,7 +719,14 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	sv.mu.Unlock()
 	sv.copying.start("upgrading")
 
-	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true})
+	// the counts as read are shown at once, and those once done replace them
+	counted := func(c *tallies) {
+		sv.mu.Lock()
+		sv.state.Counts = sv.pageCounts(c)
+		sv.mu.Unlock()
+		sv.keep()
+	}
+	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true, counted: counted})
 	r.Stopped = ctx.Err() != nil
 	if t != nil {
 		r.Made, r.Replaced, r.Removed, r.Failed = t.done[plan.Make], t.done[plan.Upgrade]+t.done[plan.Remake], t.removed, t.failed
@@ -491,34 +748,13 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	sv.ended(out, r, err)
 }
 
-// sheetsRound makes Jellyfin's thumbnails, those it failed on first, until the time is up: those alone with --failed-only.
-func (sv *server) sheetsRound(ctx context.Context, out io.Writer, until time.Time) {
-	r := pageRound{What: roundThumbnails, Began: time.Now()}
-	sv.making.start("making")
+// sheetsName is what the page calls a round making thumbnails: of the failures alone with --failed-only.
+func (sv *server) sheetsName() string {
 	if sv.set.failedOnly {
-		r.What = roundFailures
-		sv.making.start("making those Jellyfin failed on")
+		return roundFailures
 	}
 
-	t, err := makeSheets(withLive(ctx, sv.making), sv.f, out, sheetsRun{failedOnly: sv.set.failedOnly, until: until})
-	r.Stopped = ctx.Err() != nil
-	if t != nil {
-		r.Made, r.Failed, r.Mended, r.Wider = t.made, t.failed, t.mended, t.wider
-		sv.mu.Lock()
-		if !sv.set.failedOnly {
-			sv.state.Waiting = t.waiting
-			sv.state.History = daily(sv.state.History, time.Now(), t.waiting)
-		}
-		sv.mu.Unlock()
-	}
-
-	// a round that found nothing to do is not worth a line of its own
-	if err == nil && r.Made+r.Failed == 0 {
-		sv.keep()
-
-		return
-	}
-	sv.ended(out, r, err)
+	return roundThumbnails
 }
 
 // daily is the daily counts with today's set to n: the last count of each day is kept, for a year.
@@ -560,7 +796,8 @@ func (sv *server) keep() {
 
 // noteFailure lists a video a round failed on, first among the failures, with how often it has failed and why this time.
 func (sv *server) noteFailure(what, video string, err error) {
-	why := err.Error()
+	// the video is named beside it already
+	why := strings.ReplaceAll(err.Error(), video, "the video")
 	if len(why) > 400 {
 		why = strings.ToValidUTF8(why[:400], "") + "…"
 	}
@@ -726,6 +963,9 @@ type pageData struct {
 	Failing int
 	BadSets []pageSet
 	Changes []change
+	// Working is the videos being made now, and Stall how long one may go without a thumbnail before it is stopped.
+	Working []pageWork
+	Stall   string
 }
 
 // pagePace is how fast the thumbnails are made, and about when Jellyfin will have them all.
@@ -866,6 +1106,7 @@ func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
 	next, nextCopy := sv.nextCheck, sv.nextCopy
 	sv.mu.Unlock()
 	d.Thumbnails, d.BIFs = sv.making.now("Thumbnails", next), sv.copying.now("BIFs", nextCopy)
+	d.Working, d.Stall = sv.making.underWay(), plural(int(stallAfter/time.Minute), "minute", "minutes")
 
 	d.Pace, d.Chart = pace(d.State, time.Now()), chart(d.State.History)
 	d.Failed, d.Failing = d.State.Failures[:min(len(d.State.Failures), shownFailures)], len(d.State.Failures)

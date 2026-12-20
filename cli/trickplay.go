@@ -94,17 +94,53 @@ type sheetsRun struct {
 	limit int
 	// failedOnly makes those alone that Jellyfin's log says it failed on, which otherwise go first.
 	failedOnly bool
-	// until is when no more are started, when it is set.
-	until time.Time
 }
+
+// stallAfter is how long ffmpeg may go without writing a thumbnail before it is stopped and the video counted as failed. Even a hard video on a
+// busy machine writes one every minute or so.
+const stallAfter = 10 * time.Minute
 
 // makeSheets makes Jellyfin's thumbnails for the videos it has none of, as r says, those Jellyfin's log says it failed on first, and says the totals.
 func makeSheets(ctx context.Context, f *FlagData, out io.Writer, r sheetsRun) (*sheetsTally, error) {
-	if err := f.check(); err != nil {
+	m, done, err := newMaker(ctx, f, r.dry)
+	if err != nil {
 		return nil, err
 	}
-	if err := need(map[string]string{jellyfinDBSetting: f.JellyfinDB, trickplaySetting: f.Trickplay}); err != nil {
+	defer done()
+
+	videos, waiting, failed, err := m.videos(ctx, out, r.failedOnly)
+	if err != nil {
 		return nil, err
+	}
+
+	t := newSheetsTally()
+	m.run(ctx, t, &list{videos: videos, failed: failed}, f.BuildWorkers, r.limit, r.dry)
+	t.waiting = waiting
+	t.say(r.dry, m.rec)
+
+	return t, nil
+}
+
+// maker makes Jellyfin's thumbnails.
+type maker struct {
+	db     *jellyfin.DB
+	dbPath string
+	paths  paths.Map
+	root   string
+	set    trickplay.Settings
+	ffmpeg ffmpeg.Options
+	jpeg   trickplay.JPEG
+	rec    *place.Record
+}
+
+// newMaker is a maker ready to make Jellyfin's thumbnails: its settings read, ffmpeg and the JPEG tools checked, its database and the record open.
+// done closes them.
+func newMaker(ctx context.Context, f *FlagData, dry bool) (m maker, done func(), err error) {
+	if err := f.check(); err != nil {
+		return m, nil, err
+	}
+	if err := need(map[string]string{jellyfinDBSetting: f.JellyfinDB, trickplaySetting: f.Trickplay}); err != nil {
+		return m, nil, err
 	}
 
 	// Jellyfin keeps its database in data/ and its settings in config/, side by side
@@ -112,66 +148,107 @@ func makeSheets(ctx context.Context, f *FlagData, out io.Writer, r sheetsRun) (*
 	settings := filepath.Join(filepath.Dir(filepath.Dir(db)), "config", "system.xml")
 	set, err := trickplay.ReadSettings(settings)
 	if err != nil {
-		return nil, fmt.Errorf("reading Jellyfin's settings: %w", err)
+		return m, nil, fmt.Errorf("reading Jellyfin's settings: %w", err)
 	}
 	if set.KeyFrames {
-		return nil, fmt.Errorf("ebb does not copy taking key frames alone, as %s sets Jellyfin to", settings)
+		return m, nil, fmt.Errorf("ebb does not copy taking key frames alone, as %s sets Jellyfin to", settings)
 	}
 
 	jpg := trickplay.JPEG{Djpeg: "djpeg", Cjpeg: "cjpeg"}
-	if !r.dry {
+	if !dry {
 		if err := ffmpeg.Check(ctx, f.FFmpeg); err != nil {
-			return nil, fmt.Errorf("--ffmpeg (%s): %w", envNames["ffmpeg"], err)
+			return m, nil, fmt.Errorf("--ffmpeg (%s): %w", envNames["ffmpeg"], err)
 		}
 		if err := jpg.Check(ctx); err != nil {
-			return nil, err
+			return m, nil, err
 		}
 	}
 
-	m, err := f.paths()
+	where, err := f.paths()
 	if err != nil {
-		return nil, err
+		return m, nil, err
 	}
 	jf, err := jellyfin.Open(ctx, db)
 	if err != nil {
-		return nil, fmt.Errorf("--jf-db-path (%s): %w", envNames[jellyfinDBSetting], err)
+		return m, nil, fmt.Errorf("--jf-db-path (%s): %w", envNames[jellyfinDBSetting], err)
 	}
-	defer func() { _ = jf.Close() }()
+	rec, err := f.record(dry)
+	if err != nil {
+		_ = jf.Close()
 
+		return m, nil, err
+	}
+
+	m = maker{db: jf, dbPath: db, paths: where, root: home(f.Trickplay), set: set, jpeg: jpg, rec: rec, ffmpeg: ffmpeg.Options{Program: f.FFmpeg, HWAccel: f.HWAccel, Interval: set.Interval, Quality: set.Qscale, Threads: set.Threads, Stall: stallAfter}}
+
+	return m, func() { _ = rec.Close(); _ = jf.Close() }, nil
+}
+
+// videos is the videos to make thumbnails of: those Jellyfin has none of and those whose thumbnails are narrower than it is now set to make, in the
+// order of their paths, those Jellyfin's log says it failed on first, or alone when failedOnly. It returns how many Jellyfin has none of, and the
+// videos its log says it failed on.
+func (m maker) videos(ctx context.Context, out io.Writer, failedOnly bool) (videos []jellyfin.Video, waiting int, failed map[string]bool, err error) {
 	say(out, paint(quiet, "reading the videos Jellyfin has no thumbnails of"))
 	began := time.Now()
-	videos, err := jf.Waiting(ctx)
+	videos, err = m.db.Waiting(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading Jellyfin's videos: %w", err)
+		return nil, 0, nil, fmt.Errorf("reading Jellyfin's videos: %w", err)
 	}
 	say(out, paint(quiet, "Jellyfin has "), paint(mark, number(len(videos))), paint(quiet, " videos with no thumbnails yet, in "+verify.Length(time.Since(began))))
-	waiting := len(videos)
+	waiting = len(videos)
 
 	// those whose thumbnails are narrower than Jellyfin is now set to make them go alongside, in the order of their paths
 	began = time.Now()
-	narrow, err := narrower(ctx, jf, set)
+	narrow, err := narrower(ctx, m.db, m.set)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
-	say(out, paint(quiet, "and "), paint(mark, number(len(narrow))), paint(quiet, fmt.Sprintf(" with thumbnails narrower than %d, in %s", slices.Max(set.Widths), verify.Length(time.Since(began)))))
+	say(out, paint(quiet, "and "), paint(mark, number(len(narrow))), paint(quiet, fmt.Sprintf(" with thumbnails narrower than %d, in %s", slices.Max(m.set.Widths), verify.Length(time.Since(began)))))
 	videos = append(videos, narrow...)
 	slices.SortStableFunc(videos, func(a, b jellyfin.Video) int { return strings.Compare(a.Path, b.Path) })
 
-	videos, failed := failedFirst(out, db, videos, r.failedOnly)
+	videos, failed = failedFirst(out, m.dbPath, videos, failedOnly)
 
-	rec, err := f.record(r.dry)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rec.Close() }()
-
-	mk := maker{db: jf, paths: m, root: home(f.Trickplay), set: set, jpeg: jpg, rec: rec, failed: failed, until: r.until, ffmpeg: ffmpeg.Options{Program: f.FFmpeg, HWAccel: f.HWAccel, Interval: set.Interval, Quality: set.Qscale, Threads: set.Threads}}
-	t := mk.run(ctx, videos, f.BuildWorkers, r.limit, r.dry)
-	t.waiting = waiting
-	t.say(r.dry, rec)
-
-	return t, nil
+	return videos, waiting, failed, nil
 }
+
+// source is the videos a run takes one at a time: a list, or serve's queue, which waits for more once all are taken.
+type source interface {
+	// next is the next video, and false once there are none, or ctx has ended.
+	next(ctx context.Context) (jellyfin.Video, bool)
+	// done says a video taken is finished with, and whether it failed.
+	done(v jellyfin.Video, failed bool)
+	// size is how many videos there are, for the count of how far a run has got.
+	size() int
+	// jellyfinFailed is whether Jellyfin's log says it failed on the video with this ID.
+	jellyfinFailed(id string) bool
+}
+
+// list is a source of the videos given, each once, with those Jellyfin's log says it failed on by ID.
+type list struct {
+	mu     sync.Mutex
+	videos []jellyfin.Video
+	at     int
+	failed map[string]bool
+}
+
+func (l *list) next(context.Context) (jellyfin.Video, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if l.at >= len(l.videos) {
+		return jellyfin.Video{}, false
+	}
+	l.at++
+
+	return l.videos[l.at-1], true
+}
+
+func (*list) done(jellyfin.Video, bool) {}
+
+func (l *list) size() int { return len(l.videos) }
+
+func (l *list) jellyfinFailed(id string) bool { return l.failed[id] }
 
 // narrower is the videos whose widest thumbnails are narrower than the widest Jellyfin is now set to make. Videos narrower still are among them,
 // and are left once their picture is read.
@@ -245,21 +322,6 @@ const (
 	takenAgain     = ", taken on the processor where the card failed"
 )
 
-// maker makes Jellyfin's thumbnails.
-type maker struct {
-	db     *jellyfin.DB
-	paths  paths.Map
-	root   string
-	set    trickplay.Settings
-	ffmpeg ffmpeg.Options
-	jpeg   trickplay.JPEG
-	rec    *place.Record
-	// failed is the videos Jellyfin's log says it failed on, by item ID.
-	failed map[string]bool
-	// until is when no more videos are started, when it is set.
-	until time.Time
-}
-
 // sheetsTally is what a run making Jellyfin's thumbnails did.
 type sheetsTally struct {
 	mu     sync.Mutex
@@ -272,6 +334,20 @@ type sheetsTally struct {
 	waiting       int
 }
 
+// newSheetsTally is a tally with nothing done yet.
+func newSheetsTally() *sheetsTally { return &sheetsTally{left: map[string]int{}} }
+
+// sheetsTotals is what a run has made and failed on so far, and how many of those made were mended or wider.
+type sheetsTotals struct{ made, failed, mended, wider int }
+
+// totals is what the run has done so far, for serve to count each hour's share of a run that goes on.
+func (t *sheetsTally) totals() sheetsTotals {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	return sheetsTotals{t.made, t.failed, t.mended, t.wider}
+}
+
 // sheetJob is a video to make thumbnails of: where it is found here, how long it runs, and its picture as Jellyfin read it.
 type sheetJob struct {
 	video   jellyfin.Video
@@ -280,22 +356,28 @@ type sheetJob struct {
 	stream  ffmpeg.Stream
 	// widths is the widths Jellyfin is set to make that it has no thumbnails at yet, as wide as the video allows.
 	widths []int
+	// progress is told how many thumbnails ffmpeg has written, for the page.
+	progress func(pictures int)
 }
 
-// run makes the thumbnails of each video, workers at a time and at most limit of them when limit is above 0. Each is said as it starts and again
-// once done, as copy and build say theirs. A video that fails is said and counted, and the rest go on. A dry run says what would be made.
-func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit int, dry bool) *sheetsTally {
-	t := &sheetsTally{left: map[string]int{}}
+// run makes the thumbnails of each video the source gives into t, workers at a time and at most limit of them when limit is above 0. Each is said as
+// it starts and again once done, as copy and build say theirs. A video that fails is said and counted, and the rest go on. A dry run says what
+// would be made.
+func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, limit int, dry bool) {
+	total := func() int {
+		if limit > 0 {
+			return min(src.size(), limit)
+		}
 
-	total := len(videos)
-	if limit > 0 {
-		total = min(total, limit)
+		return src.size()
 	}
-	of := number(total)
 	at := func(n int) string {
-		return paint(progress(n, total), fmt.Sprintf("[%*s/%s]", len(of), number(n), of))
+		all := total()
+		of := number(all)
+
+		return paint(progress(n, all), fmt.Sprintf("[%*s/%s]", len(of), number(n), of))
 	}
-	under := strings.Repeat(" ", len(of)*2+3)
+	under := strings.Repeat(" ", len(number(total()))*2+3)
 	width := 9
 	if dry {
 		width = 10
@@ -306,20 +388,19 @@ func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit 
 	}
 
 	var (
-		next, started, ended int
-		begun                = time.Now()
+		started, ended int
+		begun          = time.Now()
 	)
-	// the next video to look at, and false when there are none left, enough have been started, or the time to start them is up
+	// the next video to look at, and false when there are none left or enough have been started
 	take := func() (jellyfin.Video, bool) {
 		t.mu.Lock()
-		defer t.mu.Unlock()
-
-		if next >= len(videos) || (limit > 0 && started >= limit) || (!m.until.IsZero() && time.Now().After(m.until)) {
+		full := limit > 0 && started >= limit
+		t.mu.Unlock()
+		if full {
 			return jellyfin.Video{}, false
 		}
-		next++
 
-		return videos[next-1], true
+		return src.next(ctx)
 	}
 	// whether another may be started, counting it when it may
 	start := func() bool {
@@ -334,6 +415,91 @@ func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit 
 		return true
 	}
 
+	// each makes one video's thumbnails, and says whether it failed, and whether to stop
+	each := func(ctx context.Context, v jellyfin.Video) (failed, quit bool) {
+		job, why, err := m.look(ctx, v)
+		if err == nil && why != "" {
+			t.mu.Lock()
+			t.left[why]++
+			cout.Verbosef("%s %s: %s\n", verb(quiet, "left"), named(v.Path), paint(quiet, why))
+			t.mu.Unlock()
+
+			return false, false
+		}
+		if !start() {
+			return false, true
+		}
+		from := detail("from", named(v.Path)+paint(quiet, fmt.Sprintf(", a thumbnail every %s with ffmpeg, %s", verify.Length(m.set.Interval), m.where(job.stream))))
+
+		if err == nil && dry {
+			t.mu.Lock()
+			ended++
+			t.made++
+			w, h, _ := job.stream.Size(job.widths[0])
+			about := plural(int(job.runTime/m.set.Interval)+1, "thumbnail", "thumbnails")
+			cout.Printf("%s %s %s: %s, %dx%d\n%s%s", at(ended), verb(todo, "would make"), paint("bold", filepath.Base(v.Path)), about, w, h, detail("in", paint(quiet, m.folder(job, job.widths[0]))), from)
+			t.mu.Unlock()
+
+			return false, false
+		}
+
+		var (
+			made  []trickplay.Info
+			held  int64
+			again bool
+			began = time.Now()
+		)
+		if err == nil {
+			t.mu.Lock()
+			cout.Printf("%s %s %s\n", under, verb(todo, "making"), paint("bold", filepath.Base(v.Path)))
+			t.mu.Unlock()
+
+			u := liveOf(ctx).begin(v.Path, int(job.runTime/m.set.Interval)+1)
+			job.progress = u.set
+			made, held, again, err = m.make(ctx, job)
+			liveOf(ctx).end(u)
+		}
+
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if err != nil && ctx.Err() != nil {
+			return false, true
+		}
+		ended++
+		if err != nil {
+			t.failed++
+			liveOf(ctx).count(ended, total(), t.failed)
+			liveOf(ctx).fail(v.Path, err)
+			cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(v.Path)), paint(bad, err.Error()), from)
+
+			return true, false
+		}
+
+		t.made++
+		liveOf(ctx).count(ended, total(), t.failed)
+		liveOf(ctx).made(v.Path)
+		left := time.Duration(float64(time.Since(begun)) / float64(ended) * float64(max(0, total()-ended)))
+		var said strings.Builder
+		for _, i := range made {
+			fmt.Fprintf(&said, "%s %s %s: %s on %s, %dx%d, %s, in %s%s\n", at(ended), verb(good, "made"), paint("bold", filepath.Base(v.Path)), plural(i.Count, "thumbnail", "thumbnails"), plural(i.Sheets(), "sheet", "sheets"), i.Width, i.Height, size(held), verify.Length(time.Since(began)), paint(quiet, remaining(ended, total(), left)))
+			said.WriteString(detail("in", paint(quiet, i.Folder(m.root))))
+		}
+		if again {
+			said.WriteString(detail("again", paint(mark, "the card failed, as it does for Jellyfin; taken on the processor")))
+		}
+		if src.jellyfinFailed(v.ID) {
+			t.mended++
+			said.WriteString(detail("mended", paint(good, "Jellyfin's log says it failed on this one")))
+		}
+		if w, ok := v.Widest(); ok {
+			t.wider++
+			said.WriteString(detail("wider", paint(good, fmt.Sprintf("Jellyfin's thumbnails of it were %d wide", w.Width))))
+		}
+		cout.Quietf("%s%s", said.String(), from)
+
+		return false, false
+	}
+
 	_ = parallel.Each(ctx, workers, workers, func(ctx context.Context, _ int) error {
 		for ctx.Err() == nil {
 			v, ok := take()
@@ -341,91 +507,15 @@ func (m maker) run(ctx context.Context, videos []jellyfin.Video, workers, limit 
 				return nil
 			}
 
-			job, why, err := m.look(ctx, v)
-			if err == nil && why != "" {
-				t.mu.Lock()
-				t.left[why]++
-				cout.Verbosef("%s %s: %s\n", verb(quiet, "left"), named(v.Path), paint(quiet, why))
-				t.mu.Unlock()
-
-				continue
+			failed, quit := each(ctx, v)
+			src.done(v, failed)
+			if quit {
+				return ctx.Err()
 			}
-			if !start() {
-				return nil
-			}
-			from := detail("from", named(v.Path)+paint(quiet, fmt.Sprintf(", a thumbnail every %s with ffmpeg, %s", verify.Length(m.set.Interval), m.where(job.stream))))
-
-			if err == nil && dry {
-				t.mu.Lock()
-				ended++
-				t.made++
-				w, h, _ := job.stream.Size(job.widths[0])
-				about := plural(int(job.runTime/m.set.Interval)+1, "thumbnail", "thumbnails")
-				cout.Printf("%s %s %s: %s, %dx%d\n%s%s", at(ended), verb(todo, "would make"), paint("bold", filepath.Base(v.Path)), about, w, h, detail("in", paint(quiet, m.folder(job, job.widths[0]))), from)
-				t.mu.Unlock()
-
-				continue
-			}
-
-			var (
-				made  []trickplay.Info
-				held  int64
-				again bool
-				began = time.Now()
-			)
-			if err == nil {
-				t.mu.Lock()
-				cout.Printf("%s %s %s\n", under, verb(todo, "making"), paint("bold", filepath.Base(v.Path)))
-				t.mu.Unlock()
-
-				made, held, again, err = m.make(ctx, job)
-			}
-
-			t.mu.Lock()
-			ended++
-			if err != nil {
-				if ctx.Err() != nil {
-					t.mu.Unlock()
-
-					return ctx.Err()
-				}
-				t.failed++
-				liveOf(ctx).count(ended, total, t.failed)
-				liveOf(ctx).fail(v.Path, err)
-				cout.Errorf("%s %s %s: %s\n%s", at(ended), verb(bad, "failed"), paint("bold", filepath.Base(v.Path)), paint(bad, err.Error()), from)
-				t.mu.Unlock()
-
-				continue
-			}
-
-			t.made++
-			liveOf(ctx).count(ended, total, t.failed)
-			liveOf(ctx).made(v.Path)
-			left := time.Duration(float64(time.Since(begun)) / float64(ended) * float64(total-ended))
-			var said strings.Builder
-			for _, i := range made {
-				fmt.Fprintf(&said, "%s %s %s: %s on %s, %dx%d, %s, in %s%s\n", at(ended), verb(good, "made"), paint("bold", filepath.Base(v.Path)), plural(i.Count, "thumbnail", "thumbnails"), plural(i.Sheets(), "sheet", "sheets"), i.Width, i.Height, size(held), verify.Length(time.Since(began)), paint(quiet, remaining(ended, total, left)))
-				said.WriteString(detail("in", paint(quiet, i.Folder(m.root))))
-			}
-			if again {
-				said.WriteString(detail("again", paint(mark, "the card failed, as it does for Jellyfin; taken on the processor")))
-			}
-			if m.failed[v.ID] {
-				t.mended++
-				said.WriteString(detail("mended", paint(good, "Jellyfin's log says it failed on this one")))
-			}
-			if w, ok := v.Widest(); ok {
-				t.wider++
-				said.WriteString(detail("wider", paint(good, fmt.Sprintf("Jellyfin's thumbnails of it were %d wide", w.Width))))
-			}
-			cout.Quietf("%s%s", said.String(), from)
-			t.mu.Unlock()
 		}
 
 		return ctx.Err()
 	})
-
-	return t
 }
 
 // where is where a video's picture is decoded, as the line saying what a video is made from puts it.
@@ -519,7 +609,7 @@ func (m maker) look(ctx context.Context, v jellyfin.Video) (job sheetJob, why st
 func (m maker) make(ctx context.Context, job sheetJob) (made []trickplay.Info, held int64, again bool, err error) {
 	for _, width := range job.widths {
 		o := m.ffmpeg
-		o.Width = width
+		o.Width, o.Progress = width, job.progress
 		frames, err := ffmpeg.JellyfinFrames(ctx, o, job.local, job.stream)
 
 		// the card stops where the picture changes size partway, as it does for Jellyfin, which then makes none; the processor takes it past

@@ -2,12 +2,15 @@ package ffmpeg_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image/jpeg"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -130,6 +133,49 @@ func TestWhenFFmpegFails(t *testing.T) {
 	}
 	if err := ffmpeg.Check(t.Context(), "no-such-ffmpeg"); err == nil || !strings.Contains(err.Error(), "install ffmpeg") {
 		t.Errorf("a missing ffmpeg gave %v, want it said how to get one", err)
+	}
+}
+
+// fake is a program standing in for ffmpeg, the shell script given, which is told the folder the pictures go in as $dir.
+func fake(t *testing.T, script string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "ffmpeg")
+	body := "#!/bin/sh\nfor a; do last=$a; done\ndir=$(dirname \"$last\")\n" + script + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil { //nolint:gosec // the test's own program, in its own folder
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// An ffmpeg that writes no picture for too long is stopped, as one that has hung would be, and one that is working says how far it has got.
+func TestAStalledFFmpeg(t *testing.T) {
+	t.Parallel()
+
+	o := options()
+	o.Program, o.Stall = fake(t, "sleep 30"), 400*time.Millisecond
+	began := time.Now()
+	_, err := ffmpeg.Frames(t.Context(), o, "video.mkv")
+	if !errors.Is(err, ffmpeg.ErrStalled) || time.Since(began) > 10*time.Second {
+		t.Errorf("an ffmpeg that hung gave %v after %v, want it stopped as stalled", err, time.Since(began))
+	}
+
+	var (
+		mu   sync.Mutex
+		seen []int
+	)
+	o.Program, o.Stall = fake(t, `for n in 1 2 3; do touch "$dir/00000$n.jpg"; sleep 0.2; done`), 2*time.Second
+	o.Progress = func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, n)
+	}
+	frames, err := ffmpeg.Frames(t.Context(), o, "video.mkv")
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || len(frames) != 3 || len(seen) == 0 || !slices.IsSorted(seen) || seen[len(seen)-1] > 3 {
+		t.Errorf("an ffmpeg writing slowly gave %d pictures, %v, and told of %v, want 3 and its progress", len(frames), err, seen)
 	}
 }
 

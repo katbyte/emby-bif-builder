@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`serve` keeps every worker busy**, with no stop each hour; a hung ffmpeg is stopped, and a failed video waits a day.
+- **The page shows each video being made** and how far it has got, each step of the BIF round, and the counts from the start.
 - **The page dates the next BIF round right** during the first, and a restart no longer drags down ebb's pace.
 
 ## 0.3.1 (2026-12-19)
