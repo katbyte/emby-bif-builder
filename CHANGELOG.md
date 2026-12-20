@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.6 (2026-12-20)
 
 - **The Library card's trickplays move straight after an upgrade,** not from the next round of BIFs.
 
