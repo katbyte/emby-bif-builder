@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5 (2026-12-20)
 
 - **The Jellyfin card is short again,** and what Jellyfin is making has its own table above ebb's.
 - **The Library card counts the BIFs and thumbnails that could be wider.**
