@@ -49,6 +49,7 @@ func (s *sources) checkSheets(ctx context.Context, f *FlagData, inv *inventory.I
 	}
 
 	say(out, paint(quiet, "checking whether Jellyfin has made again the thumbnails of "), paint(mark, number(len(sets))), paint(quiet, either(len(sets), " video", " videos")+" ebb cut BIFs from"))
+	liveOf(ctx).start("checking when Jellyfin made each set of thumbnails")
 	started := time.Now()
 
 	var (
@@ -98,7 +99,7 @@ func (s *sources) checkSheets(ctx context.Context, f *FlagData, inv *inventory.I
 		mu.Lock()
 		delete(waiting, i)
 		mu.Unlock()
-		done.Add(1)
+		liveOf(ctx).count(int(done.Add(1)), len(sets), 0)
 
 		return ctx.Err()
 	})

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The page fills its cards minutes after a start, not fifteen,** and a card still counting says how far it has got.
+
 ## 0.3.2 (2026-12-19)
 
 - **`serve` keeps every worker busy**, with no stop each hour; a hung ffmpeg is stopped, and a failed video waits a day.

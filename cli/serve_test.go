@@ -114,8 +114,24 @@ func TestServeWithNothingCounted(t *testing.T) {
 
 	page := httptest.NewRecorder()
 	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
-	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Not counted yet") || !strings.Contains(body, "Thumbnails: starting") || !strings.Contains(body, "BIFs: starting") {
+	if body := page.Body.String(); page.Code != http.StatusOK || !strings.Contains(body, "Counting") || !strings.Contains(body, "Reading Jellyfin") || !strings.Contains(body, "Thumbnails: starting") || !strings.Contains(body, "BIFs: starting") {
 		t.Errorf("the page gave %d:\n%s", page.Code, body)
+	}
+
+	// what Jellyfin has shows as soon as it is read, and the cards still to be counted say how far the count has got
+	sv.state.Jellyfin = &pageJellyfin{Videos: 47900, Widths: []pageCount{{"640", 38000, true}, {"320", 9900, false}}}
+	sv.copying.start("reading the videos' folders")
+	sv.copying.count(5099, 70584, 0)
+	page = httptest.NewRecorder()
+	sv.routes().ServeHTTP(page, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	body := page.Body.String()
+	for _, want := range []string{"47,900 videos have them", "640 wide", "reading the videos&#39; folders: <span class=\"ok\">5,099</span> of 70,584"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page does not hold %q", want)
+		}
+	}
+	if strings.Contains(body, "Not counted yet") || strings.Contains(body, "Reading Jellyfin") {
+		t.Error("the page says nothing is counted")
 	}
 }
 
@@ -408,13 +424,19 @@ func TestTheCountsComeFirst(t *testing.T) {
 	}
 	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
 
-	var first *tallies
-	_, last, err := copyBIFs(t.Context(), GetFlags(), io.Discard, copyRun{upgrade: true, count: true, sets: true, counted: func(c *tallies) { first = c }})
+	var given []*tallies
+	_, last, err := copyBIFs(t.Context(), GetFlags(), io.Discard, copyRun{upgrade: true, count: true, sets: true, counted: func(c *tallies) { given = append(given, c) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == nil || first.total.copyable != 2 || first.total.upgradable != 2 {
-		t.Errorf("the first counts are %+v, want 2 to copy and 2 to upgrade, as read", first)
+	// once as soon as the folders are read, and again once Jellyfin's sets are checked
+	if len(given) != 2 || given[0].sets != 0 || given[1].sets == 0 {
+		t.Fatalf("the counts were given %d times, want twice: as read, then with the sets checked", len(given))
+	}
+	for _, c := range given {
+		if c.total.copyable != 2 || c.total.upgradable != 2 {
+			t.Errorf("the counts before upgrading are %+v, want 2 to copy and 2 to upgrade, as read", c.total)
+		}
 	}
 	if last == nil || last.total.copyable != 0 || last.total.upgradable != 0 {
 		t.Errorf("the last counts are %+v, want none left to copy or upgrade", last)
@@ -479,8 +501,8 @@ func TestServeMakesThumbnailsWithoutStopping(t *testing.T) {
 	if r := sv.state.Rounds[0]; r.What != roundThumbnails || r.Mended != 0 {
 		t.Errorf("the round is %+v", r)
 	}
-	if sv.state.Waiting != 1 || len(sv.state.History) != 1 {
-		t.Errorf("%d waiting, history %+v, want the count kept", sv.state.Waiting, sv.state.History)
+	if sv.state.Waiting != 1 || len(sv.state.History) != 1 || sv.state.Jellyfin == nil {
+		t.Errorf("%d waiting, history %+v, Jellyfin's %+v, want the counts kept", sv.state.Waiting, sv.state.History, sv.state.Jellyfin)
 	}
 	if w := sv.making.underWay(); len(w) != 0 {
 		t.Errorf("still being made: %+v", w)

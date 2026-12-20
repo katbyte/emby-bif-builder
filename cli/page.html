@@ -115,7 +115,7 @@
       </table>
       <p>{{ number .Films }} films, and {{ number .Episodes }} episodes of {{ number .Shows }} shows{{ if .Gone }}; <span class="bad">{{ number .Gone }}</span> not found{{ end }}</p>
       {{ end }}{{ else }}
-      <p class="big">Not counted yet</p>
+      {{ template "counting" .BIFs }}
       {{ end }}
     </div>
 
@@ -126,20 +126,23 @@
       <p>{{ range .Widths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
       {{ if .Held }}<p><span class="mid">{{ number .Held }}</span> held back, as Jellyfin's thumbnails of them are incomplete</p>{{ end }}
       {{ else }}
-      <p class="big">Not counted yet</p>
+      {{ template "counting" .BIFs }}
       {{ end }}
       <p>upgraded from Jellyfin's thumbnails {{ when .State.LastCopy }}; next {{ when .BIFs.Next }}, every {{ .Every }}</p>
     </div>
 
     <div class="card">
       <h2>Jellyfin's thumbnails</h2>
-      {{ with .State.Counts }}
+      {{ with .State.Jellyfin }}
+      <p class="big">{{ number .Videos }} videos have them</p>
+      <p>{{ range .Widths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
+      {{ else }}{{ with .State.Counts }}
       <p class="big">{{ number .JellyfinVideos }} videos have them</p>
       <p>{{ range .JellyfinWidths }}<span class="pill"><span class="{{ if .Good }}ok{{ else }}mid{{ end }}">{{ .Name }} wide</span> <span class="c">{{ number .N }}</span></span>{{ end }}</p>
-      {{ if .Sets }}<p>{{ number .Sets }} sets checked: {{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</p>{{ end }}
       {{ else }}
-      <p class="big">Not counted yet</p>
-      {{ end }}
+      <p class="big">Reading Jellyfin</p>
+      {{ end }}{{ end }}
+      {{ with .State.Counts }}{{ if .Sets }}<p>{{ number .Sets }} sets checked: {{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</p>{{ end }}{{ end }}
       <p>{{ if .State.Waiting }}Jellyfin has <span class="mid">{{ number .State.Waiting }}</span> more to make, trailers and extras included{{ else }}those with none yet are counted as they are made{{ end }}</p>
       {{ with .Pace }}{{ if .PerHour }}<p>ebb makes about <span class="ok">{{ number .PerHour }}</span> an hour{{ if not .Done.IsZero }}; all made around <span class="ink">{{ date .Done }}</span>{{ if .Fall }}, as the count falls{{ else }} at that pace{{ end }}{{ end }}</p>{{ end }}{{ end }}
     </div>
@@ -273,6 +276,8 @@
 </html>
 {{ define "now" }}<p class="big">{{ .Name }}: {{ if .Waiting }}waiting{{ else if .What }}{{ .What }}{{ else }}starting{{ end }}</p>
 <p>{{ if .Waiting }}next {{ when .Next }}{{ else if .What }}{{ if .Total }}<span class="ok">{{ number .Ended }}</span> of {{ number .Total }} done{{ if .Failed }}, <span class="bad">{{ number .Failed }} failed</span>{{ end }} · {{ end }}for {{ ago .Since }}{{ end }}</p>{{ end }}
+{{ define "counting" }}<p class="big">Counting</p>
+<p>{{ if .Waiting }}next counted {{ when .Next }}{{ else }}{{ or .What "starting" }}{{ if .Total }}: <span class="ok">{{ number .Ended }}</span> of {{ number .Total }}{{ end }}{{ end }}</p>{{ end }}
 {{ define "counts" }}<td>{{ number .Films }}</td><td>{{ number .Shows }}</td><td>{{ number .Episodes }}</td><td>{{ number .Extras }}</td><td class="{{ if .Gone }}bad{{ else }}none{{ end }}">{{ number .Gone }}</td>
 <td class="sep ok">{{ number .With }}</td><td class="{{ if .Without }}mid{{ else }}none{{ end }}">{{ number .Without }}</td><td class="{{ if .ToCopy }}mid{{ else }}none{{ end }}">{{ number .ToCopy }}</td><td class="{{ if .ToUpgrade }}mid{{ else }}none{{ end }}">{{ number .ToUpgrade }}</td>
 <td class="sep ok">{{ number .JellyfinFound }}</td><td class="ok">{{ number .JellyfinWide }}</td><td class="{{ if .JellyfinNarrow }}mid{{ else }}none{{ end }}">{{ number .JellyfinNarrow }}</td><td class="{{ if .NoThumbnails }}mid{{ else }}none{{ end }}">{{ number .NoThumbnails }}</td>{{ end }}

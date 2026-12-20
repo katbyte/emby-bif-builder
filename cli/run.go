@@ -116,6 +116,8 @@ func (f *FlagData) take(ctx context.Context, s *sources, out io.Writer) (*invent
 		}
 		if !e.Ended {
 			liveOf(ctx).count(e.Done, e.Total, 0)
+		} else if e.Total > 0 {
+			liveOf(ctx).count(e.Total, e.Total, 0)
 		}
 		if cout.Level < cout.VerbosityNormal {
 			return

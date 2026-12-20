@@ -78,7 +78,7 @@ func runCopy(cmd *cobra.Command, f *FlagData, r copyRun) error {
 
 // copyRun is how copy is to run: whether to upgrade, a dry run, at most how many, whether to count what there is once done, as scan does, and
 // whether to check every set of Jellyfin's thumbnails first, as serve does. counted, when set, is given the counts as soon as the videos are read,
-// before any BIF is upgraded, so serve's page need not wait hours for them.
+// again once Jellyfin's sets are checked, and before any BIF is upgraded, so serve's page need not wait for them.
 type copyRun struct {
 	upgrade, dry bool
 	limit        int
@@ -110,6 +110,15 @@ func copyBIFs(ctx context.Context, f *FlagData, out io.Writer, r copyRun) (*tall
 
 	if err := s.checkSheets(ctx, f, inv, out); err != nil {
 		return nil, nil, fmt.Errorf("stopped: %w", err)
+	}
+
+	// the counts as read go to the page at once: the check of Jellyfin's sets and the upgrades take a while longer
+	if r.counted != nil {
+		var c *tallies
+		if c, err = s.counts(ctx, f, inv, 0, nil, 0); err != nil {
+			return nil, nil, err
+		}
+		r.counted(c)
 	}
 
 	var (

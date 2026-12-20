@@ -108,14 +108,14 @@ func makeSheets(ctx context.Context, f *FlagData, out io.Writer, r sheetsRun) (*
 	}
 	defer done()
 
-	videos, waiting, failed, err := m.videos(ctx, out, r.failedOnly)
+	found, err := m.videos(ctx, out, r.failedOnly)
 	if err != nil {
 		return nil, err
 	}
 
 	t := newSheetsTally()
-	m.run(ctx, t, &list{videos: videos, failed: failed}, f.BuildWorkers, r.limit, r.dry)
-	t.waiting = waiting
+	m.run(ctx, t, &list{videos: found.videos, failed: found.failed}, f.BuildWorkers, r.limit, r.dry)
+	t.waiting = found.waiting
 	t.say(r.dry, m.rec)
 
 	return t, nil
@@ -184,32 +184,41 @@ func newMaker(ctx context.Context, f *FlagData, dry bool) (m maker, done func(),
 	return m, func() { _ = rec.Close(); _ = jf.Close() }, nil
 }
 
+// sheetList is the videos to make thumbnails of, and what was read to find them: how many Jellyfin has none of, those its log says it failed on by
+// ID, and how many videos it has thumbnails of at each width, the widest of each video's.
+type sheetList struct {
+	videos  []jellyfin.Video
+	waiting int
+	failed  map[string]bool
+	widths  map[int]int
+}
+
 // videos is the videos to make thumbnails of: those Jellyfin has none of and those whose thumbnails are narrower than it is now set to make, in the
-// order of their paths, those Jellyfin's log says it failed on first, or alone when failedOnly. It returns how many Jellyfin has none of, and the
-// videos its log says it failed on.
-func (m maker) videos(ctx context.Context, out io.Writer, failedOnly bool) (videos []jellyfin.Video, waiting int, failed map[string]bool, err error) {
+// order of their paths, those Jellyfin's log says it failed on first, or alone when failedOnly.
+func (m maker) videos(ctx context.Context, out io.Writer, failedOnly bool) (sheetList, error) {
 	say(out, paint(quiet, "reading the videos Jellyfin has no thumbnails of"))
 	began := time.Now()
-	videos, err = m.db.Waiting(ctx)
+	videos, err := m.db.Waiting(ctx)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("reading Jellyfin's videos: %w", err)
+		return sheetList{}, fmt.Errorf("reading Jellyfin's videos: %w", err)
 	}
 	say(out, paint(quiet, "Jellyfin has "), paint(mark, number(len(videos))), paint(quiet, " videos with no thumbnails yet, in "+verify.Length(time.Since(began))))
-	waiting = len(videos)
+	found := sheetList{waiting: len(videos)}
 
 	// those whose thumbnails are narrower than Jellyfin is now set to make them go alongside, in the order of their paths
 	began = time.Now()
-	narrow, err := narrower(ctx, m.db, m.set)
+	narrow, widths, err := narrower(ctx, m.db, m.set)
 	if err != nil {
-		return nil, 0, nil, err
+		return sheetList{}, err
 	}
 	say(out, paint(quiet, "and "), paint(mark, number(len(narrow))), paint(quiet, fmt.Sprintf(" with thumbnails narrower than %d, in %s", slices.Max(m.set.Widths), verify.Length(time.Since(began)))))
 	videos = append(videos, narrow...)
 	slices.SortStableFunc(videos, func(a, b jellyfin.Video) int { return strings.Compare(a.Path, b.Path) })
 
-	videos, failed = failedFirst(out, m.dbPath, videos, failedOnly)
+	found.videos, found.failed = failedFirst(out, m.dbPath, videos, failedOnly)
+	found.widths = widths
 
-	return videos, waiting, failed, nil
+	return found, nil
 }
 
 // source is the videos a run takes one at a time: a list, or serve's queue, which waits for more once all are taken.
@@ -250,23 +259,28 @@ func (l *list) size() int { return len(l.videos) }
 
 func (l *list) jellyfinFailed(id string) bool { return l.failed[id] }
 
-// narrower is the videos whose widest thumbnails are narrower than the widest Jellyfin is now set to make. Videos narrower still are among them,
-// and are left once their picture is read.
-func narrower(ctx context.Context, jf *jellyfin.DB, set trickplay.Settings) ([]jellyfin.Video, error) {
+// narrower is the videos whose widest thumbnails are narrower than the widest Jellyfin is now set to make, and how many videos have thumbnails at
+// each width, the widest of each. Videos narrower still are among them, and are left once their picture is read.
+func narrower(ctx context.Context, jf *jellyfin.DB, set trickplay.Settings) (narrow []jellyfin.Video, widths map[int]int, err error) {
 	all, err := jf.Thumbnails(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("reading Jellyfin's thumbnails: %w", err)
+		return nil, nil, fmt.Errorf("reading Jellyfin's thumbnails: %w", err)
 	}
 
 	widest := slices.Max(set.Widths)
-	var narrow []jellyfin.Video
+	widths = map[int]int{}
 	for _, v := range all {
-		if i, ok := v.Widest(); ok && i.Width < 2*(widest/2) {
+		i, ok := v.Widest()
+		if !ok {
+			continue
+		}
+		widths[i.Width]++
+		if i.Width < 2*(widest/2) {
 			narrow = append(narrow, v)
 		}
 	}
 
-	return narrow, nil
+	return narrow, widths, nil
 }
 
 // failedFirst puts the videos Jellyfin's log says it failed on first, or alone when only those are wanted, and says how many there are. Those are
@@ -500,6 +514,8 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 		return false, false
 	}
 
+	// the page has the count from the start, not from when the first is done
+	liveOf(ctx).count(0, total(), 0)
 	_ = parallel.Each(ctx, workers, workers, func(ctx context.Context, _ int) error {
 		for ctx.Err() == nil {
 			v, ok := take()

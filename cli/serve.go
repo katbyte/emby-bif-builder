@@ -322,15 +322,24 @@ func (w pageWork) Percent() int {
 
 // pageState is what the page shows, and the state file keeps.
 type pageState struct {
-	// LastCopy is when Emby's BIFs were last upgraded, and Counts what there was as that began.
-	LastCopy time.Time   `json:"last_copy"`
-	Counts   *pageCounts `json:"counts,omitempty"`
+	// LastCopy is when Emby's BIFs were last upgraded, and Counts what there was as that began. Jellyfin is Jellyfin's thumbnails as its
+	// database has them, read every hour.
+	LastCopy time.Time     `json:"last_copy"`
+	Counts   *pageCounts   `json:"counts,omitempty"`
+	Jellyfin *pageJellyfin `json:"jellyfin,omitempty"`
 	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, and History the last such count of each day.
 	Waiting int         `json:"waiting"`
 	History []pagePoint `json:"history"`
 	// Rounds is the latest rounds, and Failures the videos they failed on, one each, newest first.
 	Rounds   []pageRound   `json:"rounds"`
 	Failures []pageFailure `json:"failures"`
+}
+
+// pageJellyfin is how many videos Jellyfin has thumbnails of, trailers and extras included, by the widest of each video's, and when that was read.
+type pageJellyfin struct {
+	Videos int         `json:"videos"`
+	Widths []pageCount `json:"widths"`
+	When   time.Time   `json:"when"`
 }
 
 // pagePoint is how many videos Jellyfin had no thumbnails of at the end of a day.
@@ -585,21 +594,30 @@ func (sv *server) makeAll(ctx context.Context, out io.Writer) error {
 // refill reads the videos to make again and hands them to the queue, leaving out those ebb failed on in the last day, which are tried again once a
 // day has passed rather than first every hour. It notes how many Jellyfin has none of, for the page's count and its history.
 func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) error {
-	videos, waiting, failed, err := m.videos(ctx, out, sv.set.failedOnly)
+	found, err := m.videos(ctx, out, sv.set.failedOnly)
 	if err != nil {
 		return err
 	}
 
+	// what Jellyfin has goes on the page at once, without waiting for the BIFs to be counted
+	jw := map[string]int{}
+	have := 0
+	for width, n := range found.widths {
+		jw[strconv.Itoa(width)] = n
+		have += n
+	}
+
 	sv.mu.Lock()
 	recent := lately(sv.state.Failures, time.Now())
+	sv.state.Jellyfin = &pageJellyfin{Videos: have, Widths: sv.widths(jw), When: time.Now()}
 	if !sv.set.failedOnly {
-		sv.state.Waiting = waiting
-		sv.state.History = daily(sv.state.History, time.Now(), waiting)
+		sv.state.Waiting = found.waiting
+		sv.state.History = daily(sv.state.History, time.Now(), found.waiting)
 	}
 	sv.mu.Unlock()
 	sv.keep()
 
-	q.fill(slices.DeleteFunc(videos, func(v jellyfin.Video) bool { return recent[v.Path] }), failed)
+	q.fill(slices.DeleteFunc(found.videos, func(v jellyfin.Video) bool { return recent[v.Path] }), found.failed)
 
 	return nil
 }
@@ -827,23 +845,24 @@ func (sv *server) noteMade(what, video string) {
 }
 
 // pageCounts is the counts the page shows, from those scan makes.
+// widths is how many there are of each width, the most first, each marked good when it is as wide as ebb makes them.
+func (sv *server) widths(widths map[string]int) []pageCount {
+	out := make([]pageCount, 0, len(widths))
+	for w, n := range widths {
+		width, _ := strconv.Atoi(w)
+		out = append(out, pageCount{Name: w, N: n, Good: width >= sv.f.Size})
+	}
+	// the same order on each visit when two are as many
+	slices.SortFunc(out, func(a, b pageCount) int { return cmp.Or(b.N-a.N, cmp.Compare(a.Name, b.Name)) })
+
+	return out
+}
+
 func (sv *server) pageCounts(c *tallies) *pageCounts {
 	line := func(name string, l libraryCounts) pageLibrary {
 		return pageLibrary{Name: name, Films: l.films, Shows: l.shows, Episodes: l.episodes, Extras: l.extras, With: l.with, Without: l.without, Gone: l.gone, Jellyfin: l.jellyfin, ToCopy: l.copyable, ToUpgrade: l.upgradable, JellyfinFound: l.jellyfinFound, JellyfinNarrow: l.jellyfinNarrow}
 	}
-	byWidth := func(widths map[string]int) []pageCount {
-		out := make([]pageCount, 0, len(widths))
-		for w, n := range widths {
-			width, _ := strconv.Atoi(w)
-			out = append(out, pageCount{Name: w, N: n, Good: width >= sv.f.Size})
-		}
-		// the most first, and the same order on each visit when two are as many
-		slices.SortFunc(out, func(a, b pageCount) int { return cmp.Or(b.N-a.N, cmp.Compare(a.Name, b.Name)) })
-
-		return out
-	}
-
-	p := &pageCounts{Total: line("total", c.total), BIFs: c.bifs, Widths: byWidth(c.widths), JellyfinVideos: c.jfVideos, Size: sv.f.Size}
+	p := &pageCounts{Total: line("total", c.total), BIFs: c.bifs, Widths: sv.widths(c.widths), JellyfinVideos: c.jfVideos, Size: sv.f.Size}
 	for _, l := range c.libraries {
 		p.Libraries = append(p.Libraries, line(l.name, l.libraryCounts))
 	}
@@ -851,7 +870,7 @@ func (sv *server) pageCounts(c *tallies) *pageCounts {
 	for w, n := range c.jfWidths {
 		jw[strconv.Itoa(w)] = n
 	}
-	p.JellyfinWidths = byWidth(jw)
+	p.JellyfinWidths = sv.widths(jw)
 
 	p.Sets, p.Held = c.sets, c.held
 	for _, b := range c.bad {
