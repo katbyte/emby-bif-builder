@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-19)
 
 - **`trickplay` makes thumbnails of videos whose picture changes size partway**, as an advert cut in does, where Jellyfin fails or mistimes them.
 - **`trickplay` makes the videos Jellyfin failed on first.** `--failed-only` makes only those.
