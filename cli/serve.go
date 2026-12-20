@@ -437,6 +437,9 @@ type pageCount struct {
 	Name string `json:"name"`
 	N    int    `json:"n"`
 	Good bool   `json:"good"`
+
+	// Others is how many widths are folded into this one, when it stands for all the rarer ones.
+	Others int `json:"others,omitempty"`
 }
 
 // pageRound is one round: making Jellyfin's thumbnails, or upgrading Emby's BIFs.
@@ -845,7 +848,11 @@ func (sv *server) noteMade(what, video string) {
 }
 
 // pageCounts is the counts the page shows, from those scan makes.
-// widths is how many there are of each width, the most first, each marked good when it is as wide as ebb makes them.
+// shownWidths is how many widths the page names before it folds the rest into one.
+const shownWidths = 4
+
+// widths is how many there are of each width, the most first, each marked good when it is as wide as ebb makes them. Past the few most common,
+// the rest are one count, as a library holds a hundred odd widths of a handful each.
 func (sv *server) widths(widths map[string]int) []pageCount {
 	out := make([]pageCount, 0, len(widths))
 	for w, n := range widths {
@@ -855,7 +862,17 @@ func (sv *server) widths(widths map[string]int) []pageCount {
 	// the same order on each visit when two are as many
 	slices.SortFunc(out, func(a, b pageCount) int { return cmp.Or(b.N-a.N, cmp.Compare(a.Name, b.Name)) })
 
-	return out
+	if len(out) <= shownWidths+1 {
+		return out
+	}
+
+	rest := pageCount{Good: true, Others: len(out) - shownWidths}
+	for _, c := range out[shownWidths:] {
+		rest.N += c.N
+		rest.Good = rest.Good && c.Good
+	}
+
+	return append(out[:shownWidths], rest)
 }
 
 func (sv *server) pageCounts(c *tallies) *pageCounts {

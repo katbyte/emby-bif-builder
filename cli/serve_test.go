@@ -119,7 +119,7 @@ func TestServeWithNothingCounted(t *testing.T) {
 	}
 
 	// what Jellyfin has shows as soon as it is read, and the cards still to be counted say how far the count has got
-	sv.state.Jellyfin = &pageJellyfin{Videos: 47900, Widths: []pageCount{{"640", 38000, true}, {"320", 9900, false}}}
+	sv.state.Jellyfin = &pageJellyfin{Videos: 47900, Widths: []pageCount{{"640", 38000, true, 0}, {"320", 9900, false, 0}}}
 	sv.copying.start("reading the videos' folders")
 	sv.copying.count(5099, 70584, 0)
 	page = httptest.NewRecorder()
@@ -506,5 +506,21 @@ func TestServeMakesThumbnailsWithoutStopping(t *testing.T) {
 	}
 	if w := sv.making.underWay(); len(w) != 0 {
 		t.Errorf("still being made: %+v", w)
+	}
+}
+
+// A library holds a hundred odd widths of a handful each: the page names the few most common and counts the rest as one.
+func TestTheRareWidthsAreFolded(t *testing.T) {
+	sv := newServer(&FlagData{Size: 640}, serving{})
+
+	got := sv.widths(map[string]int{"640": 800, "320": 50, "512": 40, "544": 30, "638": 3, "272": 2, "300": 1})
+	want := []pageCount{{"640", 800, true, 0}, {"320", 50, false, 0}, {"512", 40, false, 0}, {"544", 30, false, 0}, {"", 6, false, 3}}
+	if !slices.Equal(got, want) {
+		t.Errorf("the widths are %+v, want %+v", got, want)
+	}
+
+	// one more than are named is shown as it is, not as one other width
+	if got := sv.widths(map[string]int{"640": 9, "320": 5, "512": 4, "544": 3, "638": 1}); len(got) != 5 || got[4].Others != 0 {
+		t.Errorf("five widths are %+v, want each named", got)
 	}
 }

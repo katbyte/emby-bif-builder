@@ -3,6 +3,7 @@
 ## 0.3.3 (2026-12-19)
 
 - **The page fills its cards minutes after a start, not fifteen,** and a card still counting says how far it has got.
+- **The page names the four most common widths** and counts the rest as one.
 
 ## 0.3.2 (2026-12-19)
 
