@@ -18,7 +18,7 @@
   header .title { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:12px; }
   header h1 { margin:0; font-size:18px; }
   header p { margin:0; color:var(--dim); font-size:14px; }
-  header p a { color:inherit; }
+  header p a, .desc a { color:inherit; }
   header .right { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:8px; }
 
   /* a button for each task ebb runs: what it is doing, and a click for what it prints */
@@ -260,13 +260,13 @@
 
   <section>
     <h2>Failed</h2>
-    <p class="desc">Videos ebb failed on, one line each, latest first{{ if gt .Failing (len .Failed) }}: {{ len .Failed }} of {{ number .Failing }}{{ end }}. Each is tried again a day after it last failed, and drops off once made.</p>
+    <p class="desc">Videos ebb failed on, one line each, latest first{{ if gt .Failing (len .Failed) }}: {{ len .Failed }} of {{ number .Failing }}{{ end }}. A trickplay is tried again a day after it failed, then two, four and at most seven, and each drops off once made.{{ if .Failing }} <a href="failed.tsv">The whole list</a> has every one, with its folder.{{ end }}</p>
     {{ if .Failed }}
     <div class="table">
       <table>
-        <tr><th class="left">video</th><th class="left">what</th><th>times</th><th>first</th><th>latest</th><th class="left">why</th></tr>
+        <tr><th class="left">video</th><th class="left">what</th><th>times</th><th>first</th><th>latest</th><th>next try</th><th class="left">why</th></tr>
         {{ range .Failed }}
-        <tr><td class="name">{{ .Name }}</td><td class="left">{{ .What }}</td><td class="bad">{{ number .Times }}</td><td>{{ when .First }}</td><td>{{ when .Last }}</td><td class="why bad">{{ .Err }}</td></tr>
+        <tr><td class="name">{{ .Name }}</td><td class="left">{{ .What }}</td><td class="bad">{{ number .Times }}</td><td>{{ when .First }}</td><td>{{ when .Last }}</td><td>{{ .Next }}</td><td class="why bad">{{ .Err }}</td></tr>
         {{ end }}
       </table>
     </div>

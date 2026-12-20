@@ -5,7 +5,8 @@
 - **The Jellyfin card is short again,** and what Jellyfin is making has its own table above ebb's.
 - **The Library card counts the BIFs and thumbnails that could be wider.**
 - **A button at the top for each task** says what it is doing, opens what it prints, and starts one that is waiting.
-- **The page shows what Emby is making itself,** from its log; mount Emby's whole folder, not only `data`.
+- **The page shows what Emby is making itself,** from its log; mount Emby's `logs` folder beside its `data`.
+- **A video that keeps failing waits longer each time,** up to a week, and `/failed.tsv` lists every failure.
 - **Jellyfin's row says when its task is running,** with how many it made and failed.
 - **The page says trickplays throughout,** and their counts move as they are made, ebb's counted before Jellyfin finds them.
 - **The version links to its release.**

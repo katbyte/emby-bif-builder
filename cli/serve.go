@@ -38,8 +38,9 @@ const (
 	defaultListen = ":9097"
 	defaultState  = "~/.emby-bif-builder-serve.json"
 	retryAfter    = 24 * time.Hour
+	retryMost     = 7 * 24 * time.Hour
 	keptRounds    = 50
-	keptFailures  = 200
+	keptFailures  = 10000
 	keptBadSets   = 500
 	keptDays      = 365
 	shownChanges  = 40
@@ -74,7 +75,8 @@ func serveCmd() *cobra.Command {
 It makes Jellyfin's thumbnails all the time, as trickplay does: those Jellyfin's log says it
 failed on first, then the rest Jellyfin has yet to make, unless --failed-only is given. The
 list is read again every hour, and no worker waits on another. An ffmpeg that writes no
-thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day. Alongside, once a
+thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day, then two, four and
+at most a week; /failed.tsv on the page lists them all. Alongside, once a
 day or as --every says, it runs copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide
 thumbnails. First it checks every set of Jellyfin's thumbnails for missing sheets, or
 thumbnails well short of the video or past it, and cuts no BIF from those in place of one a
@@ -504,6 +506,24 @@ type pageFailure struct {
 // Name is the video's file name.
 func (f pageFailure) Name() string { return filepath.Base(f.Video) }
 
+// Retry is when a video ebb failed to make a trickplay of is tried again: a day after it last failed, then two, then four, and at most a week, so
+// one that never works costs little.
+func (f pageFailure) Retry() time.Time {
+	return f.Last.Add(min(retryAfter<<min(max(f.Times-1, 0), 3), retryMost))
+}
+
+// Next is when it is tried again, as the page says it. A BIF is tried again at the next round upgrading them.
+func (f pageFailure) Next() string {
+	switch retry := f.Retry(); {
+	case f.What != failedTrickplay:
+		return "next BIF round"
+	case !retry.After(time.Now()):
+		return "due"
+	default:
+		return shortWhen(retry)
+	}
+}
+
 // pageNow is what one of the two loops is doing, as the page's Now card says it.
 type pageNow struct {
 	Name, What           string
@@ -860,11 +880,11 @@ func (sv *server) readRecord() {
 	}
 }
 
-// lately is the videos ebb failed on making thumbnails of in the last day, by path, which wait until a day has passed.
+// lately is the videos ebb failed to make a trickplay of that are not yet due another try, by path.
 func lately(failures []pageFailure, now time.Time) map[string]bool {
 	recent := map[string]bool{}
 	for _, f := range failures {
-		if f.What == failedTrickplay && now.Sub(f.Last) < retryAfter {
+		if f.What == failedTrickplay && now.Before(f.Retry()) {
 			recent[f.Video] = true
 		}
 	}
@@ -1280,16 +1300,36 @@ func about(d time.Duration) string {
 	}
 }
 
-// routes is the page, what each task is doing for its button, starting one now, and a line saying it is up for a container's health check. A
-// browser on another site's page cannot start one.
+// routes is the page, what each task is doing for its button, starting one now, every failure as a list, and a line saying it is up for a
+// container's health check. A browser on another site's page cannot start one.
 func (sv *server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", sv.page)
 	mux.HandleFunc("GET /tasks", sv.tasksNow)
 	mux.HandleFunc("POST /run/{task}", sv.run)
+	mux.HandleFunc("GET /failed.tsv", sv.failed)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok\n") })
 
 	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+// failed is every video ebb failed on and has yet to make, latest first, a line each with its whole path, for going through them.
+func (sv *server) failed(w http.ResponseWriter, _ *http.Request) {
+	sv.mu.Lock()
+	failures := slices.Clone(sv.state.Failures)
+	sv.mu.Unlock()
+
+	const when = "2006-01-02 15:04"
+	flat := strings.NewReplacer("\t", " ", "\n", " ", "\r", " ")
+	var b strings.Builder
+	b.WriteString("what\ttimes\tfirst\tlatest\tnext try\tvideo\twhy\n")
+	for _, f := range failures {
+		fmt.Fprintf(&b, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", f.What, f.Times, f.First.Local().Format(when), f.Last.Local().Format(when), f.Next(), flat.Replace(f.Video), flat.Replace(f.Err))
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, b.String())
 }
 
 // task is the loop a button names, or nil for none.

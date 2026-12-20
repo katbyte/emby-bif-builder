@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -250,10 +251,18 @@ func TestTheFailuresListed(t *testing.T) {
 		t.Errorf("once made, the failures are %+v, want A's BIF and B's thumbnails", f)
 	}
 
-	for i := range keptFailures + 50 {
+	// every one is listed whole for going through, latest first
+	list := httptest.NewRecorder()
+	sv.routes().ServeHTTP(list, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/failed.tsv", nil))
+	if lines := strings.Split(strings.TrimSpace(list.Body.String()), "\n"); len(lines) != 3 || !strings.HasPrefix(lines[0], "what\ttimes\t") || !strings.HasPrefix(lines[1], "BIF\t1\t") || !strings.Contains(lines[1], "\tnext BIF round\t/mnt/video/tv/A.mkv\tno room") || !strings.HasSuffix(lines[2], "\t/mnt/video/tv/B.mkv\tffmpeg failed on the video: cut short") {
+		t.Errorf("the whole list is %q, want a heading, A's BIF and B's trickplay", lines)
+	}
+
+	sv.state.Failures = slices.Repeat([]pageFailure{{What: failedBIF, Video: "/mnt/video/tv/old.mkv"}}, keptFailures)
+	for i := range 50 {
 		sv.making.fail(fmt.Sprintf("/mnt/video/tv/%d.mkv", i), errors.New(strings.Repeat("x", 1000)))
 	}
-	if f := sv.state.Failures; len(f) != keptFailures || f[0].Name() != fmt.Sprintf("%d.mkv", keptFailures+49) || len(f[0].Err) > 410 {
+	if f := sv.state.Failures; len(f) != keptFailures || f[0].Name() != "49.mkv" || len(f[0].Err) > 410 {
 		t.Errorf("%d failures kept, the first %q with %d of why, want %d, the latest, and the why cut short", len(f), f[0].Name(), len(f[0].Err), keptFailures)
 	}
 }
@@ -411,16 +420,31 @@ func TestTheQueue(t *testing.T) {
 	take("c")
 }
 
-// A video ebb failed on waits a day before it is tried again, so the same hard ones do not go first every hour and after every restart.
-func TestFailuresWaitADay(t *testing.T) {
+// A video ebb failed on waits a day before it is tried again, so the same hard ones do not go first every hour and after every restart. One that
+// fails again waits twice as long each time, and at most a week.
+func TestFailuresWaitLonger(t *testing.T) {
 	now := time.Now()
 	failures := []pageFailure{
-		{What: failedTrickplay, Video: "/v/recent.mkv", Last: now.Add(-time.Hour)},
-		{What: failedTrickplay, Video: "/v/old.mkv", Last: now.Add(-25 * time.Hour)},
-		{What: failedBIF, Video: "/v/bif.mkv", Last: now.Add(-time.Hour)},
+		{What: failedTrickplay, Video: "/v/recent.mkv", Times: 1, Last: now.Add(-time.Hour)},
+		{What: failedTrickplay, Video: "/v/old.mkv", Times: 1, Last: now.Add(-25 * time.Hour)},
+		{What: failedTrickplay, Video: "/v/twice.mkv", Times: 2, Last: now.Add(-25 * time.Hour)},
+		{What: failedTrickplay, Video: "/v/twice-due.mkv", Times: 2, Last: now.Add(-49 * time.Hour)},
+		{What: failedTrickplay, Video: "/v/often.mkv", Times: 40, Last: now.Add(-6 * 24 * time.Hour)},
+		{What: failedTrickplay, Video: "/v/often-due.mkv", Times: 40, Last: now.Add(-8 * 24 * time.Hour)},
+		{What: failedBIF, Video: "/v/bif.mkv", Times: 1, Last: now.Add(-time.Hour)},
 	}
-	if got := lately(failures, now); len(got) != 1 || !got["/v/recent.mkv"] {
-		t.Errorf("waiting are %v, want the one that failed an hour ago", got)
+	want := map[string]bool{"/v/recent.mkv": true, "/v/twice.mkv": true, "/v/often.mkv": true}
+	if got := lately(failures, now); !maps.Equal(got, want) {
+		t.Errorf("waiting are %v, want %v", got, want)
+	}
+
+	for times, want := range map[int]time.Duration{0: 24 * time.Hour, 1: 24 * time.Hour, 2: 48 * time.Hour, 3: 96 * time.Hour, 4: 7 * 24 * time.Hour, 9: 7 * 24 * time.Hour} {
+		if got := (pageFailure{Times: times, Last: now}).Retry().Sub(now); got != want {
+			t.Errorf("failed %d times, it waits %v, want %v", times, got, want)
+		}
+	}
+	if f := failures; f[0].Next() != shortWhen(now.Add(23*time.Hour)) || f[1].Next() != "due" || f[6].Next() != "next BIF round" {
+		t.Errorf("the next tries are %q, %q and %q", f[0].Next(), f[1].Next(), f[6].Next())
 	}
 }
 
