@@ -320,7 +320,7 @@ func TestTheBacklogsPace(t *testing.T) {
 	}
 }
 
-// The backlog is counted each hour too, for a month, and the chart draws those after the days before them, each where it falls in time.
+// The backlog is counted each hour too, for six months, and the chart draws those after the days before them, each where it falls in time.
 func TestTheBacklogEachHour(t *testing.T) {
 	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
 
@@ -335,11 +335,11 @@ func TestTheBacklogEachHour(t *testing.T) {
 	if len(h) != 2 || len(kept) != 1 || kept[0].Waiting != 890 {
 		t.Errorf("an hour on the counts are %+v, and those the page may be reading %+v", h, kept)
 	}
-	for i := range 31 * 24 {
+	for i := range 190 * 24 {
 		h = hourly(h, start.Add(time.Duration(i+2)*time.Hour), 800)
 	}
 	if oldest := h[0].At; h[len(h)-1].At.Sub(oldest) > keptHourly {
-		t.Errorf("counts from %s kept, more than a month before the latest", oldest)
+		t.Errorf("counts from %s kept, more than six months before the latest", oldest)
 	}
 
 	// two days counted once each, then today each hour from 10:00: the days before stand at their middles, and today's own count is left to the hours

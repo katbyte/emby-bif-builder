@@ -43,7 +43,7 @@ const (
 	keptFailures  = 10000
 	keptBadSets   = 500
 	keptDays      = 365
-	keptHourly    = 30 * 24 * time.Hour
+	keptHourly    = 183 * 24 * time.Hour
 	shownChanges  = 40
 	shownFailures = 20
 	shownBadSets  = 20
@@ -469,8 +469,8 @@ type pageState struct {
 	Counts   *pageCounts   `json:"counts,omitempty"`
 	Jellyfin *pageJellyfin `json:"jellyfin,omitempty"`
 	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, less Unfound, those ebb has made that Jellyfin
-	// has yet to find; History is the last such count of each day, and Hourly every count of the last month. Films is how many films and episodes
-	// Jellyfin's database has none of, and UnfoundFilms ebb's of those.
+	// has yet to find; History is the last such count of each day, and Hourly every count of the last six months. Films is how many films and
+	// episodes Jellyfin's database has none of, and UnfoundFilms ebb's of those.
 	Waiting      int         `json:"waiting"`
 	Unfound      int         `json:"unfound"`
 	Films        int         `json:"films"`
@@ -1062,8 +1062,8 @@ func daily(history []pagePoint, now time.Time, n int) []pagePoint {
 	return history[max(0, len(history)-keptDays):]
 }
 
-// hourly is the hourly counts with n added at now, for the last month. A count within half an hour of the one before, as after a restart, takes its
-// place.
+// hourly is the hourly counts with n added at now, for the last six months. A count within half an hour of the one before, as after a restart, takes
+// its place.
 func hourly(hours []pageHour, now time.Time, n int) []pageHour {
 	if k := len(hours); k > 0 && now.Sub(hours[k-1].At) < 30*time.Minute {
 		hours = slices.Clone(hours)

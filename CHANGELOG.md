@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.7 (2026-12-21)
+## 0.3.7 (2026-12-22)
 
 - **The backlog chart counts each hour,** so it shows the shape of each day, not a line between days.
 
