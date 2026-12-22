@@ -306,10 +306,10 @@ func TestTheBacklogsPace(t *testing.T) {
 		t.Errorf("the pace is %+v, want 300 a day over 7 days, done in 8", p)
 	}
 
-	if c := chart(s.History[:1]); c != nil {
+	if c := chart(s.History[:1], nil); c != nil {
 		t.Errorf("a day alone was drawn: %+v", c)
 	}
-	c := chart(s.History)
+	c := chart(s.History, nil)
 	if c == nil || c.Bottom != 0 || c.Top != 5000 || c.First != "1 Dec" || c.Last != "19 Dec" || len(c.Points) != 9 || !strings.HasPrefix(c.Line, "M8.0,149.1 L") || c.DotY != "82.9" {
 		t.Errorf("the chart is %+v", c)
 	}
@@ -317,6 +317,47 @@ func TestTheBacklogsPace(t *testing.T) {
 		if bottom, top := scale(s.least, s.most); bottom != s.bottom || top != s.top {
 			t.Errorf("scale(%d, %d) = %d to %d, want %d to %d", s.least, s.most, bottom, top, s.bottom, s.top)
 		}
+	}
+}
+
+// The backlog is counted each hour too, for a month, and the chart draws those after the days before them, each where it falls in time.
+func TestTheBacklogEachHour(t *testing.T) {
+	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.Local)
+
+	var h []pageHour
+	h = hourly(h, start, 900)
+	h = hourly(h, start.Add(10*time.Minute), 890)
+	if len(h) != 1 || h[0].Waiting != 890 || !h[0].At.Equal(start.Add(10*time.Minute)) {
+		t.Errorf("a count soon after another is %+v, want it in the other's place", h)
+	}
+	kept := h
+	h = hourly(h, start.Add(time.Hour), 880)
+	if len(h) != 2 || len(kept) != 1 || kept[0].Waiting != 890 {
+		t.Errorf("an hour on the counts are %+v, and those the page may be reading %+v", h, kept)
+	}
+	for i := range 31 * 24 {
+		h = hourly(h, start.Add(time.Duration(i+2)*time.Hour), 800)
+	}
+	if oldest := h[0].At; h[len(h)-1].At.Sub(oldest) > keptHourly {
+		t.Errorf("counts from %s kept, more than a month before the latest", oldest)
+	}
+
+	// two days counted once each, then today each hour from 10:00: the days before stand at their middles, and today's own count is left to the hours
+	days := []pagePoint{{"2026-12-19", 1000}, {"2026-12-20", 950}, {"2026-12-21", 880}}
+	hours := []pageHour{{start, 900}, {start.Add(time.Hour), 890}, {start.Add(2 * time.Hour), 880}}
+	c := chart(days, hours)
+	if c == nil || c.First != "19 Dec" || c.Last != "21 Dec" || strings.Count(c.Line, "L") != 4 || c.DotX != "992.0" {
+		t.Fatalf("the chart is %+v, want 5 counts from 19 Dec to 21 Dec", c)
+	}
+	// 19 Dec 12:00 to 21 Dec 12:00 is 48 hours across 984: 21 Dec 10:00 is 46 hours in
+	if !strings.Contains(c.Line, "L951.0,") {
+		t.Errorf("the line is %q, want the first hour 46 hours in, at 951.0", c.Line)
+	}
+	if len(c.Points) != 3 || c.Points[0].X != "0.0" || c.Points[2].Day != "21 Dec" || c.Points[2].Waiting != 880 {
+		t.Errorf("the strips are %+v, want one a day from the left edge, today's with its last count", c.Points)
+	}
+	if c := chart(nil, hours[:1]); c != nil {
+		t.Errorf("one hour alone was drawn: %+v", c)
 	}
 }
 
@@ -563,7 +604,7 @@ func TestServeMakesThumbnailsWithoutStopping(t *testing.T) {
 		t.Errorf("the round is %+v", r)
 	}
 	// the one made is no longer waiting, though Jellyfin has yet to find it
-	if sv.state.Waiting != 0 || sv.state.Unfound != 1 || sv.state.Films != 1 || sv.state.UnfoundFilms != 1 || len(sv.state.History) != 1 || sv.state.Jellyfin == nil {
+	if sv.state.Waiting != 0 || sv.state.Unfound != 1 || sv.state.Films != 1 || sv.state.UnfoundFilms != 1 || len(sv.state.History) != 1 || len(sv.state.Hourly) != 1 || sv.state.Jellyfin == nil {
 		t.Errorf("%d waiting and %d for Jellyfin to find, history %+v, Jellyfin's %+v, want the one made counted as made, not waiting", sv.state.Waiting, sv.state.Unfound, sv.state.History, sv.state.Jellyfin)
 	}
 	if w := sv.making.underWay(); len(w) != 0 {

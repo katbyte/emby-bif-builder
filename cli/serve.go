@@ -43,6 +43,7 @@ const (
 	keptFailures  = 10000
 	keptBadSets   = 500
 	keptDays      = 365
+	keptHourly    = 30 * 24 * time.Hour
 	shownChanges  = 40
 	shownFailures = 20
 	shownBadSets  = 20
@@ -468,13 +469,14 @@ type pageState struct {
 	Counts   *pageCounts   `json:"counts,omitempty"`
 	Jellyfin *pageJellyfin `json:"jellyfin,omitempty"`
 	// Waiting is how many videos Jellyfin has no thumbnails of, as the last round making them found, less Unfound, those ebb has made that Jellyfin
-	// has yet to find; History is the last such count of each day. Films is how many films and episodes Jellyfin's database has none of, and
-	// UnfoundFilms ebb's of those.
+	// has yet to find; History is the last such count of each day, and Hourly every count of the last month. Films is how many films and episodes
+	// Jellyfin's database has none of, and UnfoundFilms ebb's of those.
 	Waiting      int         `json:"waiting"`
 	Unfound      int         `json:"unfound"`
 	Films        int         `json:"films"`
 	UnfoundFilms int         `json:"unfound_films"`
 	History      []pagePoint `json:"history"`
+	Hourly       []pageHour  `json:"hourly,omitempty"`
 	// Rounds is the latest rounds, and Failures the videos they failed on, one each, newest first.
 	Rounds   []pageRound   `json:"rounds"`
 	Failures []pageFailure `json:"failures"`
@@ -491,6 +493,12 @@ type pageJellyfin struct {
 type pagePoint struct {
 	Day     string `json:"day"`
 	Waiting int    `json:"waiting"`
+}
+
+// pageHour is how many videos Jellyfin had no thumbnails of at one of the hourly reads.
+type pageHour struct {
+	At      time.Time `json:"at"`
+	Waiting int       `json:"waiting"`
 }
 
 // pageFailure is a video a round failed on, how often and when it first and last did, and why the last time.
@@ -801,7 +809,9 @@ func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) 
 	if !sv.set.failedOnly {
 		sv.state.Waiting, sv.state.Unfound, sv.state.Films, sv.state.UnfoundFilms = found.waiting-unfound, unfound, films, unfoundFilms
 		sv.state.Counts = fromNow(sv.state.Counts, films)
-		sv.state.History = daily(sv.state.History, time.Now(), sv.state.Waiting)
+		now := time.Now()
+		sv.state.History = daily(sv.state.History, now, sv.state.Waiting)
+		sv.state.Hourly = hourly(sv.state.Hourly, now, sv.state.Waiting)
 		sv.freshAt, sv.freshFilmsAt = fresh, freshFilms
 	}
 	sv.mu.Unlock()
@@ -1050,6 +1060,24 @@ func daily(history []pagePoint, now time.Time, n int) []pagePoint {
 	history = append(slices.Clip(history), pagePoint{Day: day, Waiting: n})
 
 	return history[max(0, len(history)-keptDays):]
+}
+
+// hourly is the hourly counts with n added at now, for the last month. A count within half an hour of the one before, as after a restart, takes its
+// place.
+func hourly(hours []pageHour, now time.Time, n int) []pageHour {
+	if k := len(hours); k > 0 && now.Sub(hours[k-1].At) < 30*time.Minute {
+		hours = slices.Clone(hours)
+		hours[k-1] = pageHour{At: now, Waiting: n}
+
+		return hours
+	}
+
+	hours = append(slices.Clip(hours), pageHour{At: now, Waiting: n})
+	for len(hours) > 0 && now.Sub(hours[0].At) > keptHourly {
+		hours = hours[1:]
+	}
+
+	return hours
 }
 
 // ended adds a round to those the page shows, says why it failed when it did, and keeps the state.
@@ -1571,7 +1599,7 @@ func pace(s pageState, now time.Time, ebb float64, jellyfinDay int) pagePace {
 	return p
 }
 
-// pageChart is the daily counts drawn as a line from Bottom to Top, in a box chartWidth by chartHeight that the page stretches to fit.
+// pageChart is the counts drawn as a line from Bottom to Top, in a box chartWidth by chartHeight that the page stretches to fit.
 type pageChart struct {
 	Line        string
 	DotX, DotY  string
@@ -1594,32 +1622,64 @@ const (
 	chartPad    = 8.0
 )
 
-// chart draws the daily counts between round numbers either side of them, so a fall of a few thousand in hundreds of thousands shows; none until
-// there are two days.
-func chart(history []pagePoint) *pageChart {
-	if len(history) < 2 {
+// chart draws the counts against time between round numbers either side of them, so a fall of a few thousand in hundreds of thousands shows: every
+// hourly count, and the last count of each day before them. Pointing at a day says its last count. None until there are two counts.
+func chart(days []pagePoint, hours []pageHour) *pageChart {
+	type point struct {
+		at time.Time
+		n  int
+	}
+	var points []point
+	for _, d := range days {
+		day, err := time.ParseInLocation(time.DateOnly, d.Day, time.Local)
+		if err != nil {
+			continue
+		}
+		// the days the hourly counts cover are drawn from them, and a day before stands at its middle
+		if len(hours) > 0 && d.Day >= hours[0].At.Local().Format(time.DateOnly) {
+			break
+		}
+		points = append(points, point{day.Add(12 * time.Hour), d.Waiting})
+	}
+	for _, h := range hours {
+		points = append(points, point{h.At, h.Waiting})
+	}
+	if len(points) < 2 || !points[len(points)-1].at.After(points[0].at) {
 		return nil
 	}
 
-	least, most := history[0].Waiting, history[0].Waiting
-	for _, p := range history {
-		least, most = min(least, p.Waiting), max(most, p.Waiting)
+	least, most := points[0].n, points[0].n
+	for _, p := range points {
+		least, most = min(least, p.n), max(most, p.n)
 	}
-	c := &pageChart{First: dayOf(history[0].Day), Last: dayOf(history[len(history)-1].Day)}
+	first, last := points[0].at, points[len(points)-1].at
+	c := &pageChart{First: first.Local().Format("2 Jan"), Last: last.Local().Format("2 Jan")}
 	c.Bottom, c.Top = scale(least, most)
-	step := (chartWidth - 2*chartPad) / float64(len(history)-1)
-	x := func(i int) float64 { return chartPad + float64(i)*step }
+	x := func(at time.Time) float64 {
+		return chartPad + (chartWidth-2*chartPad)*float64(at.Sub(first))/float64(last.Sub(first))
+	}
 	y := func(n int) float64 {
 		return chartPad + (chartHeight-2*chartPad)*(1-float64(n-c.Bottom)/float64(c.Top-c.Bottom))
 	}
 
 	var line strings.Builder
-	for i, p := range history {
-		fmt.Fprintf(&line, "%s%.1f,%.1f", map[bool]string{true: "M", false: " L"}[i == 0], x(i), y(p.Waiting))
-		c.Points = append(c.Points, chartPoint{X: fmt.Sprintf("%.1f", x(i)-step/2), W: fmt.Sprintf("%.1f", step), Day: dayOf(p.Day), Waiting: p.Waiting})
+	for i, p := range points {
+		fmt.Fprintf(&line, "%s%.1f,%.1f", map[bool]string{true: "M", false: " L"}[i == 0], x(p.at), y(p.n))
 	}
 	c.Line = line.String()
-	c.DotX, c.DotY = fmt.Sprintf("%.1f", x(len(history)-1)), fmt.Sprintf("%.1f", y(history[len(history)-1].Waiting))
+	c.DotX, c.DotY = fmt.Sprintf("%.1f", x(last)), fmt.Sprintf("%.1f", y(points[len(points)-1].n))
+
+	// a strip for each day, cut to the chart's edges
+	for _, d := range days {
+		day, err := time.ParseInLocation(time.DateOnly, d.Day, time.Local)
+		if err != nil {
+			continue
+		}
+		from, to := max(0, x(day)), min(chartWidth, x(day.AddDate(0, 0, 1)))
+		if to > from {
+			c.Points = append(c.Points, chartPoint{X: fmt.Sprintf("%.1f", from), W: fmt.Sprintf("%.1f", to-from), Day: dayOf(d.Day), Waiting: d.Waiting})
+		}
+	}
 
 	return c
 }
@@ -1678,7 +1738,7 @@ func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	d.Emby, d.Jellyfin = sv.servers(time.Now())
-	d.Pace, d.Chart = pace(d.State, time.Now(), d.Thumbnails.PerHour, d.Jellyfin.Day), chart(d.State.History)
+	d.Pace, d.Chart = pace(d.State, time.Now(), d.Thumbnails.PerHour, d.Jellyfin.Day), chart(d.State.History, d.State.Hourly)
 	// Jellyfin makes them too, so the thumbnails are done when the count says, not at ebb's pace alone
 	if !d.Pace.Done.IsZero() && d.Thumbnails.Left > 0 {
 		d.Thumbnails.Left = time.Until(d.Pace.Done)

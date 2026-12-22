@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The backlog chart counts each hour,** so it shows the shape of each day, not a line between days.
+
 ## 0.3.6 (2026-12-20)
 
 - **The Library card's trickplays move straight after an upgrade,** not from the next round of BIFs.

@@ -225,10 +225,10 @@
   {{ with .Chart }}
   <section>
     <h2>Backlog</h2>
-    <p class="desc">Videos with no trickplay yet, the last count each day.{{ with $.Pace }}{{ if .Fall }} It fell about {{ number .Fall }} a day over the last {{ .Days }} days, with Jellyfin's own making and new videos counted.{{ end }}{{ end }}</p>
+    <p class="desc">Videos with no trickplay yet, counted each hour; days before that show their last count.{{ with $.Pace }}{{ if .Fall }} It fell about {{ number .Fall }} a day over the last {{ .Days }} days, with Jellyfin's own making and new videos counted.{{ end }}{{ end }}</p>
     <div class="chart">
       <div class="axis"><span>{{ number .Top }}</span><span>{{ number .Bottom }}</span></div>
-      <svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img" aria-label="videos waiting for a trickplay each day, {{ .First }} to {{ .Last }}">
+      <svg viewBox="0 0 1000 160" preserveAspectRatio="none" role="img" aria-label="videos waiting for a trickplay, {{ .First }} to {{ .Last }}">
         <line class="grid" x1="0" y1="8" x2="1000" y2="8"/>
         <line class="grid" x1="0" y1="80" x2="1000" y2="80"/>
         <line class="grid" x1="0" y1="152" x2="1000" y2="152"/>
