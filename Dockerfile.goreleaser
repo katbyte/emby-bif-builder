@@ -14,7 +14,7 @@ RUN set -eu; \
     sed -n 's/.*=> \(\/[^ ]*\) .*/\1/p' /tmp/loads | sort -u | xargs -I{} cp -L {} /out/lib/; \
     ./ffmpeg -hide_banner -version | head -1 | cut -d' ' -f3 > /out/version
 
-FROM mirror.gcr.io/library/alpine:3.24
+FROM mirror.gcr.io/library/alpine:3.25
 # djpeg and cjpeg lay the thumbnails on their sheets as Jellyfin does
 RUN apk add --no-cache ca-certificates tzdata libjpeg-turbo-utils \
     && adduser -D -H -u 65532 ebb \
