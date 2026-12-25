@@ -131,6 +131,8 @@ type maker struct {
 	ffmpeg ffmpeg.Options
 	jpeg   trickplay.JPEG
 	rec    *place.Record
+	// bifs, when set, cuts each video's BIF once its thumbnails are made.
+	bifs *asMade
 }
 
 // newMaker is a maker ready to make Jellyfin's thumbnails: its settings read, ffmpeg and the JPEG tools checked, its database and the record open.
@@ -342,24 +344,24 @@ type sheetsTally struct {
 	made   int
 	failed int
 	left   map[string]int
-	// mended is how many of those made Jellyfin's log says it failed on, wider how many it had narrower thumbnails of, and waiting how many
-	// videos Jellyfin has no thumbnails of.
-	mended, wider int
-	waiting       int
+	// mended is how many of those made Jellyfin's log says it failed on, wider how many it had narrower thumbnails of, bifs how many BIFs were cut
+	// from them, and waiting how many videos Jellyfin has no thumbnails of.
+	mended, wider, bifs int
+	waiting             int
 }
 
 // newSheetsTally is a tally with nothing done yet.
 func newSheetsTally() *sheetsTally { return &sheetsTally{left: map[string]int{}} }
 
-// sheetsTotals is what a run has made and failed on so far, and how many of those made were mended or wider.
-type sheetsTotals struct{ made, failed, mended, wider int }
+// sheetsTotals is what a run has made and failed on so far, how many of those made were mended or wider, and how many BIFs were cut from them.
+type sheetsTotals struct{ made, failed, mended, wider, bifs int }
 
 // totals is what the run has done so far, for serve to count each hour's share of a run that goes on.
 func (t *sheetsTally) totals() sheetsTotals {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	return sheetsTotals{t.made, t.failed, t.mended, t.wider}
+	return sheetsTotals{t.made, t.failed, t.mended, t.wider, t.bifs}
 }
 
 // sheetJob is a video to make thumbnails of: where it is found here, how long it runs, and its picture as Jellyfin read it.
@@ -475,6 +477,15 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 			liveOf(ctx).end(u)
 		}
 
+		// the BIF is cut from the thumbnails at once; one that fails is said, and the thumbnails stand
+		var cut, cutErr string
+		if err == nil && m.bifs != nil && len(made) > 0 {
+			var e error
+			if cut, e = m.bifs.bif(ctx, v, made); e != nil {
+				cutErr = e.Error()
+			}
+		}
+
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if err != nil && ctx.Err() != nil {
@@ -504,6 +515,13 @@ func (m maker) run(ctx context.Context, t *sheetsTally, src source, workers, lim
 		}
 		if again {
 			said.WriteString(detail("again", paint(mark, "the card failed, as it does for Jellyfin; taken on the processor")))
+		}
+		if cut != "" {
+			t.bifs++
+			said.WriteString(detail("BIF", paint(good, cut)))
+		}
+		if cutErr != "" {
+			said.WriteString(detail("BIF", paint(bad, "failed: "+cutErr)))
 		}
 		if src.jellyfinFailed(v.ID) {
 			t.mended++

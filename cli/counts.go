@@ -52,6 +52,8 @@ type tallies struct {
 	// none made as theirs were, when serve checked them.
 	sets, held int
 	bad        []badSet
+	// read is when the folders counted were read, for serve to put back the BIFs cut since.
+	read time.Time
 }
 
 // countUp counts the videos and their BIFs, library by library, and Jellyfin's thumbnails of them. lengths is how long Emby has each video as, by

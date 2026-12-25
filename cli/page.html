@@ -130,7 +130,7 @@
       <h2>Now</h2>
       {{ template "now" .Thumbnails }}
       {{ template "now" .BIFs }}
-      <p>trickplays all the time, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}, the list read again each hour; BIFs every {{ .Every }}, alongside</p>
+      <p>trickplays all the time, {{ if .FailedOnly }}only those Jellyfin failed on{{ else }}those Jellyfin failed on first{{ end }}, the list read again each hour{{ if .CutBIFs }}, each one's BIF cut once it is made{{ end }}; BIFs every {{ .Every }}, alongside</p>
     </div>
 
     <div class="card">
@@ -174,6 +174,7 @@
       <table class="mini facts">
         {{ if .State.Waiting }}<tr><td>to make</td><td><span class="mid">{{ number .State.Waiting }}</span></td></tr>{{ end }}
         {{ if .State.Unfound }}<tr><td>to find</td><td><span class="ok">{{ number .State.Unfound }}</span> ebb made, which Jellyfin takes in as it reaches them</td></tr>{{ end }}
+        {{ if not .State.RemadeSince.IsZero }}<tr><td>made again</td><td>{{ if .State.RemadeCount }}<span class="bad">{{ number .State.RemadeCount }}</span> of ebb's by Jellyfin since {{ when .State.RemadeSince }}, {{ number .State.RemadeDay }} in the last day; latest {{ (index .State.Remade 0).Name }}{{ else }}<span class="ok">none</span> of ebb's by Jellyfin since {{ when .State.RemadeSince }}{{ end }}</td></tr>{{ end }}
         {{ with .Pace }}{{ if or .PerHour .Jellyfin }}<tr><td>an hour</td><td>ebb <span class="ok">{{ number .PerHour }}</span>, Jellyfin <span class="ok">{{ number .Jellyfin }}</span></td></tr>{{ end }}
         {{ if not .Done.IsZero }}<tr><td>all made</td><td>around <span class="ink">{{ month .Done }}</span></td></tr>{{ end }}{{ end }}
         {{ with .State.Counts }}{{ if .Sets }}<tr><td>sets</td><td>{{ if .Incomplete }}<span class="{{ if .Broken }}bad{{ else }}none{{ end }}">{{ number .Broken }} missing sheets</span>, <span class="{{ if .Short }}mid{{ else }}none{{ end }}">{{ number .Short }} short</span>, <span class="{{ if .Long }}mid{{ else }}none{{ end }}">{{ number .Long }} long</span>{{ else }}<span class="ok">all whole</span>{{ end }}</td></tr>{{ end }}{{ end }}
@@ -244,7 +245,7 @@
   {{ with .State.Counts }}
   <section>
     <h2>Libraries</h2>
-    <p class="desc">Films and episodes, as the round upgrading Emby's BIFs last counted them.</p>
+    <p class="desc">Films and episodes, as the round upgrading Emby's BIFs last counted them{{ if $.CutBIFs }}, the BIFs moved on as each is cut from a trickplay ebb makes{{ end }}.</p>
     <div class="table">
       <table>
         <tr><th colspan="6"></th><th colspan="4" class="group sep">Emby's BIFs</th><th colspan="4" class="group sep">Jellyfin trickplays</th></tr>
@@ -300,12 +301,12 @@
     {{ if .State.Rounds }}
     <div class="table">
       <table>
-        <tr><th>what</th><th>began</th><th>took</th><th>made</th><th>replaced</th><th>removed</th><th>failed</th><th>Jellyfin had failed on</th><th>made wider</th><th class="left">trouble</th></tr>
+        <tr><th>what</th><th>began</th><th>took</th><th>made</th><th>replaced</th><th>removed</th><th>failed</th><th>Jellyfin had failed on</th><th>made wider</th><th>BIFs cut</th><th class="left">trouble</th></tr>
         {{ range .State.Rounds }}
         <tr><td>{{ .What }}</td><td>{{ when .Began }}</td><td>{{ took .Began .Ended }}</td>
           <td class="{{ if .Made }}ok{{ else }}none{{ end }}">{{ number .Made }}</td><td class="{{ if .Replaced }}ok{{ else }}none{{ end }}">{{ number .Replaced }}</td>
           <td class="none">{{ number .Removed }}</td><td class="{{ if .Failed }}bad{{ else }}none{{ end }}">{{ number .Failed }}</td>
-          <td class="{{ if .Mended }}ok{{ else }}none{{ end }}">{{ number .Mended }}</td><td class="{{ if .Wider }}ok{{ else }}none{{ end }}">{{ number .Wider }}</td><td class="why bad">{{ .Err }}{{ if .Stopped }}<span class="mid">stopped part way</span>{{ end }}</td></tr>
+          <td class="{{ if .Mended }}ok{{ else }}none{{ end }}">{{ number .Mended }}</td><td class="{{ if .Wider }}ok{{ else }}none{{ end }}">{{ number .Wider }}</td><td class="{{ if .BIFs }}ok{{ else }}none{{ end }}">{{ number .BIFs }}</td><td class="why bad">{{ .Err }}{{ if .Stopped }}<span class="mid">stopped part way</span>{{ end }}</td></tr>
         {{ end }}
       </table>
     </div>

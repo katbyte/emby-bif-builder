@@ -20,6 +20,7 @@ import (
 
 	"github.com/katbyte/emby-bif-builder/lib/emby"
 	"github.com/katbyte/emby-bif-builder/lib/jellyfin"
+	"github.com/katbyte/emby-bif-builder/lib/plan"
 	"github.com/katbyte/emby-bif-builder/lib/servertest"
 	"github.com/katbyte/emby-bif-builder/lib/trickplay"
 	"github.com/katbyte/go-kt/cout"
@@ -865,5 +866,182 @@ func TestOldNamesMoveOver(t *testing.T) {
 	}
 	if r, f := sv.state.Rounds, sv.state.Failures; r[0].What != roundTrickplays || r[1].What != roundBIFs || f[0].What != failedTrickplay || f[1].What != failedBIF {
 		t.Errorf("the rounds are %+v and failures %+v, want them under today's names", r, f)
+	}
+}
+
+// A video ebb makes a trickplay of gets its BIF at once, in place of a narrower one, and the page's counts move with it.
+func TestServeCutsTheBIFAsItMakesTheTrickplay(t *testing.T) {
+	for _, p := range []string{"ffmpeg", "djpeg", "cjpeg"} {
+		if _, err := exec.LookPath(p); err != nil {
+			t.Skip(p + " is not installed")
+		}
+	}
+
+	alone(t)
+	hour := checkEvery
+	checkEvery = 300 * time.Millisecond
+	t.Cleanup(func() { checkEvery = hour })
+
+	s := servertest.New(t)
+	s.JellyfinSettings(`<Interval>10000</Interval><WidthResolutions><int>640</int></WidthResolutions><TileWidth>2</TileWidth><TileHeight>2</TileHeight><Qscale>2</Qscale><JpegQuality>90</JpegQuality><ProcessThreads>1</ProcessThreads>`)
+	s.Library("TV", "tvshows", "tv")
+	made := s.Episode("tv/Show/Show - 01x01 - Made.mkv")
+	s.Picture(made, servertest.Picture{Codec: "h264", PixelFormat: "yuv420p", Width: 1280, Height: 720, AspectRatio: "16:9", FrameRate: 25, RunTime: 35 * time.Second})
+	out, err := exec.CommandContext(t.Context(), "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25:duration=35", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "matroska", s.Local(made)).CombinedOutput() //nolint:gosec // the test's own video, in its own folder
+	if err != nil {
+		t.Fatalf("making the video: %v: %s", err, out)
+	}
+	old := s.BIF(made, "Show - 01x01 - Made-160-10.bif", 160, 90, 4)
+	record := set(t, s)
+	if _, err := Make(); err != nil {
+		t.Fatal(err)
+	}
+	cout.Out, cout.Err = io.Discard, io.Discard //nolint:reassign // alone puts them back
+
+	sv := newServer(GetFlags(), serving{every: 7 * 24 * time.Hour, cutBIFs: true, state: filepath.Join(t.TempDir(), "state.json")})
+	tv := pageLibrary{Name: "TV", Episodes: 1, With: 1, Narrow: 1, NarrowCounted: true}
+	sv.state.Counts = &pageCounts{Libraries: []pageLibrary{tv}, Total: tv, BIFs: 1, Widths: []pageCount{{Name: "160", N: 1}}, Size: 640}
+	var said strings.Builder
+	ctx, cancel := context.WithCancel(t.Context())
+	var loop sync.WaitGroup
+	loop.Go(func() { sv.sheetsLoop(ctx, taskWriter{out: io.Discard, log: sv.making.log}) })
+
+	bifs := func() int {
+		sv.mu.Lock()
+		defer sv.mu.Unlock()
+		n := 0
+		for _, r := range sv.state.Rounds {
+			n += r.BIFs
+		}
+
+		return n
+	}
+	for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline) && bifs() == 0; {
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	loop.Wait()
+	lines, _ := sv.making.log.since(0)
+	said.WriteString(strings.Join(lines, "\n"))
+
+	cut := filepath.Join(filepath.Dir(s.Local(made)), "Show - 01x01 - Made-640-10.bif")
+	if info := servertest.Read(t, cut); info.Width != 640 || info.Frames != 4 || !strings.HasPrefix(info.Note, "jellyfin ") {
+		t.Errorf("the BIF cut holds %+v, want ebb's 4 thumbnails 640 wide", info)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the narrower BIF was left beside it")
+	}
+	if n := bifs(); n != 1 {
+		t.Errorf("the rounds count %d BIFs cut, want 1", n)
+	}
+	if !strings.Contains(said.String(), "upgraded Show - 01x01 - Made-640-10.bif") {
+		t.Errorf("the maker did not say the BIF was cut:\n%s", said.String())
+	}
+	kept := strings.Join(recorded(t, record), "\n")
+	has := func(what, path string) bool { return strings.Contains(kept, "\t"+what+"\t"+path+"\t") }
+	if !has("replaced", cut) && !has("wrote", cut) || !has("removed", old) {
+		t.Errorf("the record does not have the BIF written and the old one removed:\n%s", kept)
+	}
+
+	c := sv.state.Counts
+	if c.BIFs != 1 || c.Total.With != 1 || c.Total.Narrow != 0 || c.Libraries[0].Narrow != 0 || !slices.Equal(c.Widths, []pageCount{{Name: "640", N: 1, Good: true}}) {
+		t.Errorf("the counts are %+v, want the one BIF 640 wide and none narrow", c)
+	}
+}
+
+// Each BIF cut as its trickplay is made moves the page's counts on, and a BIF round's counts get back those cut after its read, not those before.
+func TestTheBIFsCutMoveTheCounts(t *testing.T) {
+	a := pageLibrary{Name: "A", With: 10, Without: 5, ToCopy: 2, ToUpgrade: 3, Narrow: 4, NarrowCounted: true}
+	b := pageLibrary{Name: "B", With: 1, Without: 1, NarrowCounted: true}
+	total := pageLibrary{Name: "total", With: 11, Without: 6, ToCopy: 2, ToUpgrade: 3, Narrow: 4, NarrowCounted: true}
+	c := &pageCounts{Libraries: []pageLibrary{a, b}, Total: total, BIFs: 12, Widths: []pageCount{{"640", 6, true, 0}, {"320", 4, false, 0}, {"512", 1, false, 0}, {"544", 1, false, 0}, {"", 3, false, 2}}, Size: 640}
+
+	// a video with no BIF that the BIF round would have copied, then one whose 320-wide BIF it would have upgraded, then one of a rare width
+	moved := c.withCut(bifCut{Library: "A", Was: plan.Make, Width: 640, Wide: 640})
+	moved = moved.withCut(bifCut{Library: "A", Was: plan.Upgrade, Had: []int{320}, Width: 640, Wide: 640})
+	moved = moved.withCut(bifCut{Library: "A", Had: []int{300, 0}, Width: 640, Wide: 640})
+	if got := moved.Libraries[0]; got.With != 11 || got.Without != 4 || got.ToCopy != 1 || got.ToUpgrade != 2 || got.Narrow != 2 {
+		t.Errorf("library A is %+v, want one more with a BIF, one less to copy and to upgrade, and two less narrow", got)
+	}
+	if got := moved.Total; got.With != 12 || got.Without != 5 || got.Narrow != 2 {
+		t.Errorf("the total is %+v", got)
+	}
+	if moved.Libraries[1] != b {
+		t.Errorf("library B moved: %+v", moved.Libraries[1])
+	}
+	if want := []pageCount{{"640", 9, true, 0}, {"320", 3, false, 0}, {"512", 1, false, 0}, {"544", 1, false, 0}, {"", 2, false, 2}}; moved.BIFs != 12 || !slices.Equal(moved.Widths, want) {
+		t.Errorf("%d BIFs by width %+v, want 12 by %+v: the one that could not be read is gone", moved.BIFs, moved.Widths, want)
+	}
+	if c.Total.With != 11 || c.Libraries[0].With != 10 || c.Widths[0].N != 6 {
+		t.Error("the counts the page may be reading were changed in place")
+	}
+
+	// a width with none left goes, and one not named is added
+	if got := (&pageCounts{Widths: []pageCount{{"320", 1, false, 0}}, Size: 640}).withCut(bifCut{Had: []int{320}, Width: 640, Wide: 640}).Widths; !slices.Equal(got, []pageCount{{"640", 1, true, 0}}) {
+		t.Errorf("the widths are %+v, want the one 640 wide", got)
+	}
+
+	sv := newServer(&FlagData{Size: 640}, serving{state: filepath.Join(t.TempDir(), "state.json")})
+	read := time.Now()
+	sv.rounding = true
+	sv.state.Counts = &pageCounts{}
+	sv.bifAsMade("/v/before.mkv", &bifCut{At: read.Add(-time.Minute), Library: "A", Width: 640, Wide: 640}, nil)
+	sv.bifAsMade("/v/after.mkv", &bifCut{At: read.Add(time.Minute), Library: "A", Width: 640, Wide: 640}, nil)
+	sv.countsRead(&tallies{libraries: []libraryLine{{name: "A", with: 20, without: 5}}, total: libraryCounts{with: 20, without: 5}, bifs: 20, widths: map[string]int{"640": 20}, read: read})
+	if got := sv.state.Counts.Total; got.With != 21 || got.Without != 4 || len(sv.cuts) != 1 {
+		t.Errorf("the round's counts are %+v with %d cuts kept, want the one cut after its read put back", got, len(sv.cuts))
+	}
+
+	// a cut that failed is listed, and drops off once one goes in
+	sv.bifAsMade("/v/failed.mkv", nil, errors.New("no room"))
+	if len(sv.state.Failures) != 1 || sv.state.Failures[0].What != failedBIF {
+		t.Errorf("the failures are %+v, want the BIF that failed", sv.state.Failures)
+	}
+	sv.bifAsMade("/v/failed.mkv", &bifCut{At: time.Now(), Width: 640, Wide: 640}, nil)
+	if len(sv.state.Failures) != 0 {
+		t.Errorf("the failures are %+v, want none once its BIF went in", sv.state.Failures)
+	}
+}
+
+// The page counts the sets ebb made that Jellyfin's log says it then began making again itself, each once, as the work wasted it is.
+func TestJellyfinMakingEbbsSetsAgain(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "data", "jellyfin.db")
+	if err := os.MkdirAll(filepath.Join(dir, "log"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		again  = "aaaaaaaa-0000-0000-0000-000000000001"
+		first  = "aaaaaaaa-0000-0000-0000-000000000002"
+		theirs = "aaaaaaaa-0000-0000-0000-000000000003"
+		old    = "aaaaaaaa-0000-0000-0000-000000000004"
+	)
+	now := time.Now().Truncate(time.Second)
+	record := filepath.Join(dir, "changes.tsv")
+	made := func(id string, at time.Time) string {
+		return at.Format(time.RFC3339) + "\tmade\t/trickplay/" + id[:2] + "/" + id + "/640 - 10x10\t" + narrowerOf + "/mnt/video/" + id + ".mkv\n"
+	}
+	if err := os.WriteFile(record, []byte(made(again, now.Add(-2*time.Hour))+made(first, now.Add(-time.Hour))+made(old, now.Add(-8*24*time.Hour))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	began := func(id string, at time.Time) string {
+		return at.Format("[2006-01-02 15:04:05.000 -07:00]") + ` [INF] [17] Jellyfin.Server.Implementations.Trickplay.TrickplayManager: Creating trickplay files at 640 width, for "/mnt/video/` + id + `.mkv" [ID: ` + id + "]\n"
+	}
+	log := began(again, now.Add(-time.Hour)) + began(first, now.Add(-90*time.Minute)) + began(theirs, now.Add(-time.Hour))
+	if err := os.WriteFile(filepath.Join(dir, "log", "log_"+now.Format("20060102")+".log"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sv := newServer(&FlagData{Record: record, JellyfinDB: db}, serving{})
+	sv.lookForRemade(now)
+	sv.lookForRemade(now)
+	if sv.state.RemadeCount != 1 || len(sv.state.Remade) != 1 || !strings.EqualFold(sv.state.Remade[0].ID, again) || sv.state.Remade[0].Name() != again+".mkv" || sv.state.RemadeDay() != 1 {
+		t.Errorf("made again: %d, %+v; want the one Jellyfin began after ebb made it, counted once", sv.state.RemadeCount, sv.state.Remade)
+	}
+	if !sv.state.RemadeSince.Equal(now) {
+		t.Errorf("looking since %v, want %v", sv.state.RemadeSince, now)
+	}
+	if _, kept := sv.made[old]; kept {
+		t.Error("a set Jellyfin found that ebb made over a week ago is still watched")
 	}
 }

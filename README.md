@@ -92,6 +92,7 @@ All can be a flag, an environment variable, or a line in a settings file.
 | `EMBY_BIF_BUILDER_KEYFRAMES` | `--keyframes` | `false` | decode only key frames: many times faster, each picture the key frame at or before its time |
 | `EMBY_BIF_BUILDER_EVERY` | `--every` | `day` | how often `serve` upgrades Emby's BIFs: `week`, `3d`, `12h` |
 | `EMBY_BIF_BUILDER_FAILED_ONLY` | `--failed-only` | `false` | `serve` makes only the thumbnails Jellyfin failed on |
+| `EMBY_BIF_BUILDER_CUT_BIFS` | `--cut-bifs` | `true` | `serve` cuts each video's BIF as soon as it makes the trickplay |
 | `EMBY_BIF_BUILDER_LISTEN` | `--listen` | `:9097` | where `serve` shows its page |
 | `EMBY_BIF_BUILDER_STATE` | `--state` | `~/.emby-bif-builder-serve.json` | where `serve` keeps its page's counts and rounds |
 | `EMBY_BIF_BUILDER_LOG` | | `WARN` | log level: `INFO` or `DEBUG` say more |

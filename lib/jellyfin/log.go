@@ -76,6 +76,44 @@ func Failed(dir string) (map[string]time.Time, error) {
 	return failed, nil
 }
 
+// Start is Jellyfin beginning to make a video's thumbnails: the video as it names it, and when.
+type Start struct {
+	Path string
+	At   time.Time
+}
+
+// Begun is the videos Jellyfin's log in dir says it began making thumbnails of, by item ID as its database spells it, with the last time each, read
+// from its last two files: today's and yesterday's.
+func Begun(dir string) (map[string]Start, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "log_*.log"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(files)
+
+	begun := map[string]Start{}
+	for _, path := range files[max(0, len(files)-2):] {
+		if err := eachLine(path, func(line []byte) {
+			if !bytes.Contains(line, logManager) {
+				return
+			}
+			id, name := logMaking.FindSubmatch(line), logMakingPath.FindSubmatch(line)
+			if id != nil && name != nil {
+				begun[strings.ToUpper(string(id[1]))] = Start{Path: string(name[1]), At: lineTime(line)}
+			}
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	return begun, nil
+}
+
 // eachLine hands each line of a file to each, its start alone when it is long: the lines that matter are short, and some others hold a whole
 // command or document.
 func eachLine(path string, each func([]byte)) error {

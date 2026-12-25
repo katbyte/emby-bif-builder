@@ -109,11 +109,13 @@ With Jellyfin's own ffmpeg, from `make get-ffmpeg`, the sheets are Jellyfin's by
 
 Runs until stopped, as a [container](container.md) does. It makes Jellyfin's thumbnails all the time, as `trickplay` does: those Jellyfin's log says it failed on first, then the rest Jellyfin has yet to make. `--failed-only` makes only the failures. The list is read again every hour, and no worker waits on another. An ffmpeg that writes no thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day before it is tried again, then two, four and at most a week.
 
+Each video's BIF is cut from its thumbnails as soon as they are made, as `copy --upgrade` would, rather than wait for Jellyfin to find them. `--cut-bifs=false` leaves it to the BIF round.
+
 Alongside, once a day, it runs `copy --upgrade`, so Emby's BIFs become Jellyfin's 640-wide thumbnails. `--every week` makes that weekly; `3d`, `2w` and `12h` work too.
 
 First it checks every set of Jellyfin's thumbnails: for sheets that are not there, and for thumbnails that fall well short of their video or run well past it, by the rule a BIF is held to, against the length Jellyfin read. No BIF is cut from such a set in place of one the video has, nor from sheets that are not there.
 
-A web page on port 9097 (`--listen`) shows what each is doing, with a button for each that opens what it prints and can start one that is waiting, each video being made and how far it has got, what Emby and Jellyfin are making themselves, as their logs say, each library's videos, BIFs and trickplays, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, all of them listed at `/failed.tsv`, the incomplete trickplays, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
+A web page on port 9097 (`--listen`) shows what each is doing, with a button for each that opens what it prints and can start one that is waiting, each video being made and how far it has got, what Emby and Jellyfin are making themselves, as their logs say, each library's videos, BIFs and trickplays, what is missing or could be wider, the backlog by day and about when it will be done, the videos that failed, all of them listed at `/failed.tsv`, the incomplete trickplays, how often Jellyfin made a trickplay again that ebb had made, each round, and the latest changes. Its counts and rounds are kept in `--state`, so a restart shows them and keeps to the schedule.
 
 ## lookup
 

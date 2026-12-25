@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **`serve` cuts each video's BIF as soon as it makes the trickplay,** not once Jellyfin finds it; `--cut-bifs=false` turns it off.
+- **The page counts the BIFs as they are cut,** not only after each BIF round.
+- **The page says when Jellyfin makes a trickplay again that ebb already made,** so wasted work shows.
+
 ## 0.3.7 (2026-12-22)
 
 - **The backlog chart counts each hour,** so it shows the shape of each day, not a line between days.

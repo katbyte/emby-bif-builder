@@ -171,7 +171,7 @@ func Take(ctx context.Context, o Options) (*Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
-	libs, err = keep(libs, o.Libraries)
+	libs, err = Keep(libs, o.Libraries)
 	if err != nil {
 		return nil, err
 	}
@@ -234,9 +234,9 @@ func Take(ctx context.Context, o Options) (*Inventory, error) {
 	return inv, nil
 }
 
-// keep is the libraries named, or all of them when none are. A name matches whatever its case; one that matches no library is an error listing
+// Keep is the libraries named, or all of them when none are. A name matches whatever its case; one that matches no library is an error listing
 // those there are.
-func keep(libs []emby.Library, names []string) ([]emby.Library, error) {
+func Keep(libs []emby.Library, names []string) ([]emby.Library, error) {
 	if len(names) == 0 {
 		return libs, nil
 	}

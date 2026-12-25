@@ -11,6 +11,7 @@ import (
 	"html"
 	"html/template"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -63,6 +64,7 @@ const (
 var serveEnvNames = map[string]string{
 	"every":       "EMBY_BIF_BUILDER_EVERY",
 	"failed-only": "EMBY_BIF_BUILDER_FAILED_ONLY",
+	"cut-bifs":    "EMBY_BIF_BUILDER_CUT_BIFS",
 	"listen":      "EMBY_BIF_BUILDER_LISTEN",
 	"state":       "EMBY_BIF_BUILDER_STATE",
 }
@@ -77,7 +79,8 @@ It makes Jellyfin's thumbnails all the time, as trickplay does: those Jellyfin's
 failed on first, then the rest Jellyfin has yet to make, unless --failed-only is given. The
 list is read again every hour, and no worker waits on another. An ffmpeg that writes no
 thumbnail for 10 minutes is stopped, and a video ebb failed on waits a day, then two, four and
-at most a week; /failed.tsv on the page lists them all. Alongside, once a
+at most a week; /failed.tsv on the page lists them all. Each video's BIF is cut from its
+thumbnails as soon as they are made, unless --cut-bifs=false. Alongside, once a
 day or as --every says, it runs copy --upgrade, so Emby's BIFs are Jellyfin's 640-wide
 thumbnails. First it checks every set of Jellyfin's thumbnails for missing sheets, or
 thumbnails well short of the video or past it, and cuts no BIF from those in place of one a
@@ -107,12 +110,13 @@ keeps to the schedule.`,
 				return fmt.Errorf("--every (%s): %w", serveEnvNames["every"], err)
 			}
 
-			return runServe(cmd, GetFlags(), serving{every: every, failedOnly: viper.GetBool("failed-only"), listen: viper.GetString("listen"), state: home(viper.GetString("state"))})
+			return runServe(cmd, GetFlags(), serving{every: every, failedOnly: viper.GetBool("failed-only"), cutBIFs: viper.GetBool("cut-bifs"), listen: viper.GetString("listen"), state: home(viper.GetString("state"))})
 		},
 	}
 
 	cmd.Flags().String("every", defaultEvery, "how often to upgrade Emby's BIFs from Jellyfin's thumbnails: day, week, a number of days or weeks (3d, 2w), or hours (12h)")
 	cmd.Flags().Bool("failed-only", false, "make only the thumbnails Jellyfin's log says it failed on, not the rest Jellyfin has yet to make")
+	cmd.Flags().Bool("cut-bifs", true, "cut each video's BIF as soon as ebb makes its trickplay; false leaves it to a BIF round once Jellyfin finds the trickplay")
 	cmd.Flags().String("listen", defaultListen, "where to serve the page")
 	cmd.Flags().String("state", defaultState, "the file the page's counts and rounds are kept in")
 
@@ -173,8 +177,10 @@ func everyWords(d time.Duration) string {
 type serving struct {
 	every      time.Duration
 	failedOnly bool
-	listen     string
-	state      string
+	// cutBIFs cuts each video's BIF once its trickplay is made, rather than leave it to a BIF round after Jellyfin finds the trickplay.
+	cutBIFs bool
+	listen  string
+	state   string
 }
 
 // server keeps at it, and serves the page saying how it stands.
@@ -204,6 +210,15 @@ type server struct {
 	recordRead            int64
 	fresh, freshFilms     atomic.Int64
 	freshAt, freshFilmsAt int64
+	// made is when ebb last made a set of each video's thumbnails, by item ID, kept while Jellyfin has yet to find it or for a week, to tell when
+	// Jellyfin makes one again itself. Only refill reads and changes it.
+	made map[string]time.Time
+
+	// cutting is held while a trickplay's BIF is cut, and taken whole by the BIF round while it reads the folders. While a BIF round is under
+	// way, rounding, cuts is the BIFs cut, put back on its counts once those are read, under mu.
+	cutting  sync.RWMutex
+	rounding bool
+	cuts     []bifCut
 }
 
 // servers is what Emby's and Jellyfin's logs say each is doing of its own, read again when the last read is a minute old. A log that cannot be
@@ -240,7 +255,7 @@ func (sv *server) servers(now time.Time) (embyNow emby.Activity, jellyfinNow jel
 
 // newServer is a server set to run, with nothing done yet.
 func newServer(f *FlagData, set serving) *server {
-	sv := &server{f: f, set: set, unfound: map[string]bool{}}
+	sv := &server{f: f, set: set, unfound: map[string]bool{}, made: map[string]time.Time{}}
 	sv.making = &live{sv: sv, kind: failedTrickplay, log: &output{}, wake: make(chan struct{}, 1)}
 	sv.copying = &live{sv: sv, kind: failedBIF, log: &output{}, wake: make(chan struct{}, 1)}
 
@@ -480,7 +495,23 @@ type pageState struct {
 	// Rounds is the latest rounds, and Failures the videos they failed on, one each, newest first.
 	Rounds   []pageRound   `json:"rounds"`
 	Failures []pageFailure `json:"failures"`
+	// Remade is the latest of ebb's sets that Jellyfin's log says it then began making again itself, newest first, RemadeCount how many there have
+	// been, and RemadeSince when ebb began looking. Each is ebb's work, or a BIF's write, prompting Jellyfin to do it over.
+	Remade      []pageRemade `json:"remade,omitempty"`
+	RemadeCount int          `json:"remade_count,omitempty"`
+	RemadeSince time.Time    `json:"remade_since"`
 }
+
+// pageRemade is a set ebb made that Jellyfin began making again itself: whose, its item ID, when ebb made it and when Jellyfin began.
+type pageRemade struct {
+	Video    string    `json:"video"`
+	ID       string    `json:"id"`
+	Ebb      time.Time `json:"ebb"`
+	Jellyfin time.Time `json:"jellyfin"`
+}
+
+// Name is the video's file name.
+func (r pageRemade) Name() string { return filepath.Base(r.Video) }
 
 // pageJellyfin is how many videos Jellyfin has thumbnails of, trailers and extras included, by the widest of each video's, and when that was read.
 type pageJellyfin struct {
@@ -571,6 +602,93 @@ type pageCounts struct {
 // Incomplete is how many of Jellyfin's sets of thumbnails were found wrong.
 func (c pageCounts) Incomplete() int { return c.Broken + c.Short + c.Long }
 
+// bifCut is a BIF cut as its trickplay was made, as the page's counts take it: when, in which library, what the BIF round would have done before,
+// the widths of the BIFs it had, 0 for one that could not be read, how wide the new one is, and how wide one could be.
+type bifCut struct {
+	At      time.Time
+	Library string
+	Was     plan.Action
+	Had     []int
+	Width   int
+	Wide    int
+}
+
+// withCut is the counts moved on by a BIF cut as its trickplay was made. The page reads the counts it was handed without the lock, so they are
+// copied rather than changed.
+func (c pageCounts) withCut(cut bifCut) *pageCounts {
+	widest := 0
+	for _, w := range cut.Had {
+		widest = max(widest, w)
+	}
+	narrow := func(w int) int {
+		if w > 0 && w < cut.Wide-1 {
+			return 1
+		}
+
+		return 0
+	}
+
+	line := func(l *pageLibrary) {
+		if len(cut.Had) == 0 {
+			l.With, l.Without = l.With+1, max(0, l.Without-1)
+		}
+		l.Narrow = max(0, l.Narrow+narrow(cut.Width)-narrow(widest))
+		switch cut.Was {
+		case plan.Make:
+			l.ToCopy = max(0, l.ToCopy-1)
+		case plan.Upgrade:
+			l.ToUpgrade = max(0, l.ToUpgrade-1)
+		case plan.Leave, plan.Remake:
+		}
+	}
+
+	moved := c
+	moved.Libraries = slices.Clone(c.Libraries)
+	for i := range moved.Libraries {
+		if moved.Libraries[i].Name == cut.Library {
+			line(&moved.Libraries[i])
+		}
+	}
+	line(&moved.Total)
+
+	moved.BIFs += 1 - len(cut.Had)
+	moved.Widths = slices.Clone(c.Widths)
+	for _, w := range cut.Had {
+		if w > 0 {
+			moved.Widths = movedWidth(moved.Widths, w, -1, w >= c.Size)
+		}
+	}
+	moved.Widths = movedWidth(moved.Widths, cut.Width, 1, cut.Width >= c.Size)
+
+	return &moved
+}
+
+// movedWidth is the counts of BIFs by width with by more of this one, counted among the rarer widths when they hold it. A width none are left at
+// goes, and the most common still come first.
+func movedWidth(widths []pageCount, width, by int, good bool) []pageCount {
+	name := strconv.Itoa(width)
+	switch i, rest := slices.IndexFunc(widths, func(c pageCount) bool { return c.Others == 0 && c.Name == name }), slices.IndexFunc(widths, func(c pageCount) bool { return c.Others > 0 }); {
+	case i >= 0:
+		widths[i].N += by
+	case rest >= 0:
+		widths[rest].N += by
+		widths[rest].Good = widths[rest].Good && good
+	case by > 0:
+		widths = append(widths, pageCount{Name: name, N: by, Good: good})
+	}
+
+	widths = slices.DeleteFunc(widths, func(c pageCount) bool { return c.Others == 0 && c.N <= 0 })
+	slices.SortStableFunc(widths, func(a, b pageCount) int {
+		if (a.Others > 0) != (b.Others > 0) {
+			return cmp.Compare(a.Others, b.Others)
+		}
+
+		return cmp.Or(b.N-a.N, cmp.Compare(a.Name, b.Name))
+	})
+
+	return widths
+}
+
 // pageSet is a set of Jellyfin's thumbnails found wrong: whose, how wide, what is wrong and why.
 type pageSet struct {
 	Video string `json:"video"`
@@ -632,9 +750,11 @@ type pageRound struct {
 	Replaced int `json:"replaced"`
 	Removed  int `json:"removed"`
 	Failed   int `json:"failed"`
-	// Mended is how many of the sets made Jellyfin's log says it failed on, and Wider how many are wider than Jellyfin's of the same video.
+	// Mended is how many of the sets made Jellyfin's log says it failed on, and Wider how many are wider than Jellyfin's of the same video. BIFs is
+	// how many BIFs were cut from the sets as they were made.
 	Mended int    `json:"mended"`
 	Wider  int    `json:"wider"`
+	BIFs   int    `json:"bifs,omitempty"`
 	Err    string `json:"err,omitempty"`
 	// Stopped is a round cut short, as when ebb is restarted, which says nothing of how fast ebb makes them.
 	Stopped bool `json:"stopped,omitempty"`
@@ -734,6 +854,15 @@ func (sv *server) makeAll(ctx context.Context, out io.Writer) error {
 	}
 	defer done()
 
+	if sv.set.cutBIFs {
+		a, closeEmby, err := newAsMade(ctx, sv.f, m.rec, &sv.cutting, sv.bifAsMade)
+		if err != nil {
+			return err
+		}
+		defer closeEmby()
+		m.bifs = a
+	}
+
 	q := newQueue()
 	if err := sv.refill(ctx, out, m, q); err != nil {
 		return err
@@ -761,7 +890,7 @@ func (sv *server) makeAll(ctx context.Context, out io.Writer) error {
 		}
 
 		now := t.totals()
-		r.Made, r.Failed, r.Mended, r.Wider, r.Stopped = now.made-last.made, now.failed-last.failed, now.mended-last.mended, now.wider-last.wider, ctx.Err() != nil
+		r.Made, r.Failed, r.Mended, r.Wider, r.BIFs, r.Stopped = now.made-last.made, now.failed-last.failed, now.mended-last.mended, now.wider-last.wider, now.bifs-last.bifs, ctx.Err() != nil
 		last = now
 		// an hour that made nothing is not worth a line of its own
 		if r.Made+r.Failed > 0 {
@@ -815,6 +944,7 @@ func (sv *server) refill(ctx context.Context, out io.Writer, m maker, q *queue) 
 		sv.freshAt, sv.freshFilmsAt = fresh, freshFilms
 	}
 	sv.mu.Unlock()
+	sv.lookForRemade(time.Now())
 	sv.keep()
 
 	q.fill(slices.DeleteFunc(found.videos, func(v jellyfin.Video) bool { return recent[v.Path] }), found.failed)
@@ -885,10 +1015,76 @@ func (sv *server) readRecord() {
 		sv.recordRead += int64(len(line))
 
 		parts := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 4)
-		if len(parts) == 4 && parts[1] == "made" && strings.HasPrefix(parts[3], noThumbnailsOf) {
-			sv.unfound[strings.ToLower(filepath.Base(filepath.Dir(parts[2])))] = true
+		if len(parts) < 4 || parts[1] != "made" {
+			continue
+		}
+		id := strings.ToLower(filepath.Base(filepath.Dir(parts[2])))
+		if strings.HasPrefix(parts[3], noThumbnailsOf) {
+			sv.unfound[id] = true
+		}
+		if at, err := time.Parse(time.RFC3339, parts[0]); err == nil {
+			sv.made[id] = at
 		}
 	}
+}
+
+// remadeAfter is how long a set Jellyfin has found is watched for Jellyfin making it again, and keptRemade how many of those the page keeps.
+const (
+	remadeAfter = 7 * 24 * time.Hour
+	keptRemade  = 100
+)
+
+// lookForRemade notes the sets ebb made that Jellyfin's log says it began making again afterwards, each once, then forgets those Jellyfin has
+// found that ebb made over a week ago. A log that cannot be read is passed over until the next hour. Only refill calls it, after notFound.
+func (sv *server) lookForRemade(now time.Time) {
+	sv.readRecord()
+
+	sv.mu.Lock()
+	if sv.state.RemadeSince.IsZero() {
+		sv.state.RemadeSince = now
+	}
+	sv.mu.Unlock()
+
+	begun, err := jellyfin.Begun(jellyfin.LogFolder(home(sv.f.JellyfinDB)))
+	if err != nil {
+		clog.Log.Debugf("reading Jellyfin's log for the sets it made again: %v", err)
+
+		return
+	}
+
+	var found []pageRemade
+	for id, start := range begun {
+		if made, ok := sv.made[strings.ToLower(id)]; ok && made.Before(start.At) {
+			found = append(found, pageRemade{Video: start.Path, ID: id, Ebb: made, Jellyfin: start.At})
+		}
+	}
+	slices.SortFunc(found, func(a, b pageRemade) int { return b.Jellyfin.Compare(a.Jellyfin) })
+
+	sv.mu.Lock()
+	for _, r := range found {
+		if slices.ContainsFunc(sv.state.Remade, func(o pageRemade) bool { return o.ID == r.ID && o.Jellyfin.Equal(r.Jellyfin) }) {
+			continue
+		}
+		sv.state.RemadeCount++
+		sv.state.Remade = append(sv.state.Remade, r)
+	}
+	slices.SortFunc(sv.state.Remade, func(a, b pageRemade) int { return b.Jellyfin.Compare(a.Jellyfin) })
+	sv.state.Remade = sv.state.Remade[:min(len(sv.state.Remade), keptRemade)]
+	sv.mu.Unlock()
+
+	maps.DeleteFunc(sv.made, func(id string, at time.Time) bool { return !sv.unfound[id] && now.Sub(at) > remadeAfter })
+}
+
+// RemadeDay is how many of ebb's sets Jellyfin began making again in the last day.
+func (s pageState) RemadeDay() int {
+	n := 0
+	for _, r := range s.Remade {
+		if time.Since(r.Jellyfin) <= 24*time.Hour {
+			n++
+		}
+	}
+
+	return n
 }
 
 // lately is the videos ebb failed to make a trickplay of that are not yet due another try, by path.
@@ -1005,18 +1201,18 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	r := pageRound{What: roundBIFs, Began: time.Now()}
 	sv.mu.Lock()
 	sv.nextCopy = r.Began.Add(sv.set.every)
+	sv.rounding, sv.cuts = true, nil
 	sv.mu.Unlock()
 	sv.copying.start("upgrading")
 
 	// the counts as read are shown at once, and those once done replace them
 	counted := func(c *tallies) {
 		sv.mu.Lock()
-		sv.state.Counts = sv.pageCounts(c)
-		sv.state.Counts.Films = sv.state.Films
+		sv.countsRead(c)
 		sv.mu.Unlock()
 		sv.keep()
 	}
-	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true, counted: counted})
+	t, counts, err := copyBIFs(withLive(ctx, sv.copying), sv.f, out, copyRun{upgrade: true, count: true, sets: true, counted: counted, hold: &sv.cutting})
 	r.Stopped = ctx.Err() != nil
 	if t != nil {
 		r.Made, r.Replaced, r.Removed, r.Failed = t.done[plan.Make], t.done[plan.Upgrade]+t.done[plan.Remake], t.removed, t.failed
@@ -1024,9 +1220,9 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 
 	sv.mu.Lock()
 	if counts != nil {
-		sv.state.Counts = sv.pageCounts(counts)
-		sv.state.Counts.Films = sv.state.Films
+		sv.countsRead(counts)
 	}
+	sv.rounding, sv.cuts = false, nil
 	if err == nil && ctx.Err() == nil {
 		sv.state.LastCopy = r.Began
 	}
@@ -1037,6 +1233,41 @@ func (sv *server) copyRound(ctx context.Context, out io.Writer) {
 	sv.mu.Unlock()
 
 	sv.ended(out, r, err)
+}
+
+// countsRead puts the counts the BIF round read on the page, with the BIFs cut since that read put back on them: those cut before it are in it.
+// mu is held.
+func (sv *server) countsRead(c *tallies) {
+	counts := sv.pageCounts(c)
+	counts.Films = sv.state.Films
+
+	sv.cuts = slices.DeleteFunc(sv.cuts, func(cut bifCut) bool { return !cut.At.After(c.read) })
+	for _, cut := range sv.cuts {
+		counts = counts.withCut(cut)
+	}
+	sv.state.Counts = counts
+}
+
+// bifAsMade notes a BIF cut as its trickplay was made, or that failed, on the page: the counts move on, and a failure is listed until one is cut.
+func (sv *server) bifAsMade(video string, cut *bifCut, err error) {
+	if err != nil {
+		sv.noteFailure(failedBIF, video, err)
+	} else {
+		sv.noteMade(failedBIF, video)
+	}
+	if cut == nil {
+		return
+	}
+
+	sv.mu.Lock()
+	if sv.state.Counts != nil {
+		sv.state.Counts = sv.state.Counts.withCut(*cut)
+	}
+	if sv.rounding {
+		sv.cuts = append(sv.cuts, *cut)
+	}
+	sv.mu.Unlock()
+	sv.keep()
 }
 
 // sheetsName is what the page calls a round making thumbnails: of the failures alone with --failed-only.
@@ -1498,6 +1729,8 @@ type pageData struct {
 	Release    string
 	Every      string
 	FailedOnly bool
+	// CutBIFs is whether each video's BIF is cut once ebb makes its trickplay.
+	CutBIFs bool
 	// Tasks is what each of serve's tasks is doing, as their buttons say it, and Kept how many of the lines each printed the page can show.
 	Tasks []pageTask
 	Kept  int
@@ -1716,7 +1949,7 @@ type change struct {
 
 // page writes the page as things stand.
 func (sv *server) page(w http.ResponseWriter, _ *http.Request) {
-	d := pageData{Version: versionString(), Release: releaseURL(), Every: everyWords(sv.set.every), FailedOnly: sv.set.failedOnly, Kept: keptLines}
+	d := pageData{Version: versionString(), Release: releaseURL(), Every: everyWords(sv.set.every), FailedOnly: sv.set.failedOnly, CutBIFs: sv.set.cutBIFs, Kept: keptLines}
 
 	// what the rounds change is changed in a copy, so the state's lists can be read here once let go
 	sv.mu.Lock()
