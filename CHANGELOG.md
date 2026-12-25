@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.8 (2026-12-24)
 
 - **`serve` cuts each video's BIF as soon as it makes the trickplay,** not once Jellyfin finds it; `--cut-bifs=false` turns it off.
 - **The page counts the BIFs as they are cut,** not only after each BIF round.
