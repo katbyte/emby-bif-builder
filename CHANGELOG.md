@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Signed releases**, each with a record of how it was built. `gh attestation verify` checks a download or the image.
+- **A release needs a signed tag.** One made without `git tag -s` stops before anything is built.
+
 ## 0.3.8 (2026-12-24)
 
 - **`serve` cuts each video's BIF as soon as it makes the trickplay,** not once Jellyfin finds it; `--cut-bifs=false` turns it off.

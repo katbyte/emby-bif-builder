@@ -28,6 +28,13 @@ go install github.com/katbyte/emby-bif-builder@latest   # which names it emby-bi
 
 or a ready-built program from the [releases](https://github.com/katbyte/emby-bif-builder/releases/latest), for Linux and macOS.
 
+Every release is signed with cosign and carries a record of how it was built. To check a download, or the image:
+
+```bash
+gh attestation verify emby-bif-builder_*_linux_amd64.tar.gz --repo katbyte/emby-bif-builder
+gh attestation verify oci://ghcr.io/katbyte/emby-bif-builder:latest --repo katbyte/emby-bif-builder
+```
+
 ## Quick start
 
 Point it at the two databases and Jellyfin's trickplay folder, in `~/.emby-bif-builder`:

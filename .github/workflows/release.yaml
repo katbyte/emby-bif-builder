@@ -21,7 +21,20 @@ jobs:
     permissions:
       contents: write # create the release
       packages: write # ghcr.io image push
+      id-token: write # cosign keyless signing and attestation signing via OIDC
+      attestations: write # actions/attest-build-provenance stores attestations
+    outputs:
+      hashes: ${{ steps.hashes.outputs.hashes }}
     steps:
+      # a release is only made from a tag signed with a key GitHub knows: a plain or unsigned tag stops here, before anything is built or published
+      - name: refuse a tag that is not signed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          object=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" --jq '.object | select(.type == "tag") | .sha')
+          [ -n "$object" ] || { echo "::error::${TAG} is a plain tag, which cannot carry a signature: make it with git tag -s"; exit 1; }
+          [ "$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object}" --jq '.verification.verified')" = "true" ] || { echo "::error::${TAG} is not signed with a key GitHub knows: make it with git tag -s"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # goreleaser derives the changelog and version from tag history
@@ -52,12 +65,48 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: '~> v2'
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: export artifact hashes for slsa provenance
+        id: hashes
+        run: echo "hashes=$(base64 -w0 < ./dist/checksums.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ./dist/checksums.txt # attest every artifact goreleaser published
+      # goreleaser built and pushed the image, so its digest is read back from the registry: the one the tag names, which covers both platforms
+      - name: find the image's digest
+        id: image
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          digest=$(docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY}:${TAG}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          case "$digest" in sha256:*) echo "digest=$digest" >> "$GITHUB_OUTPUT" ;; *) echo "no digest for ghcr.io/${GITHUB_REPOSITORY}:${TAG}: $digest"; exit 1 ;; esac
+      - name: sign the image digest
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/${GITHUB_REPOSITORY}@${DIGEST}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true
+
+  provenance:
+    needs: goreleaser
+    permissions:
+      actions: read # read the workflow run to record the build context
+      id-token: write # sign the provenance
+      contents: write # upload multiple.intoto.jsonl to the release
+    # the slsa builder must be referenced by tag, not commit hash; it verifies its own ref at runtime
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0  # zizmor: ignore[unpinned-uses]
+    with:
+      base64-subjects: ${{ needs.goreleaser.outputs.hashes }}
+      upload-assets: true
 
   homebrew:
     needs: goreleaser

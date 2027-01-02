@@ -10,4 +10,5 @@ Issues and pull requests are welcome.
 - Changes collect under "Unreleased" in the [changelog](CHANGELOG.md).
 - A version is tagged when a batch is worth upgrading for.
 - Breaking changes are grouped into one release, not shipped one at a time.
-- Pushing a `v*` tag publishes the Linux and macOS programs and the Homebrew formula.
+- The tag must be signed (`git tag -s`); the release refuses one that is not.
+- Pushing a `v*` tag publishes the Linux and macOS programs, the Homebrew formula and the Docker image, signed and with a record of how they were built.
